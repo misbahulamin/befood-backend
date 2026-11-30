@@ -1,6 +1,7 @@
 from datetime import date, datetime, time
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.models import Group, User
@@ -28,8 +29,10 @@ from meals.services.menu_schedule import (
     replace_schedule_assignments,
 )
 from meals.services.menu_sync import build_sync_suggestion
-from orders.models import Order
+from orders.models import CustomerSubscription, Order, OrderWalletSettings
+from orders.services.subscription_service import subscribe_customer
 from user_management.models import AdminProfile, CustomerProfile
+from wallet.services.ledger import credit_wallet, get_or_create_wallet
 
 
 def make_test_image(name='meal.jpg', size=(100, 100), color='red'):
@@ -263,6 +266,196 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         )
         self.assertEqual(pub.status_code, status.HTTP_200_OK)
         self.assertEqual(pub.data['status'], 'published')
+
+    @patch('orders.services.subscription_service.enqueue_ensure_for_meal')
+    def test_publish_enqueues_scoped_ensure_without_inline_call(self, mock_enqueue):
+        """Publish returns published without waiting on delivery ensure."""
+        wallet_settings = OrderWalletSettings.load()
+        wallet_settings.min_wallet_balance_to_order = Decimal('0.00')
+        wallet_settings.save()
+
+        self.regular.is_subscribable = True
+        self.regular.meal_period = MealCategory.MealPeriod.BOTH
+        self.regular.save(update_fields=['is_subscribable', 'meal_period', 'updated_at'])
+        self.student.is_subscribable = True
+        self.student.meal_period = MealCategory.MealPeriod.BOTH
+        self.student.save(update_fields=['is_subscribable', 'meal_period', 'updated_at'])
+
+        credit_wallet(get_or_create_wallet(self.customer_profile), Decimal('100.00'))
+        other_user = User.objects.create_user(
+            username='menu-customer-b',
+            email='menu-customer-b@example.com',
+            password='StrongPassword123',
+            is_active=True,
+        )
+        other_profile = CustomerProfile.objects.create(
+            user=other_user,
+            phone='1712345688',
+            occupation='student',
+            is_bachelor=True,
+            is_email_verified=True,
+        )
+        other_user.groups.add(self.customer_group)
+        credit_wallet(get_or_create_wallet(other_profile), Decimal('100.00'))
+
+        with patch(
+            'orders.services.subscription_service.published_schedule_for_meal',
+            return_value=object(),
+        ), patch(
+            'orders.services.subscription_service.business_today',
+            return_value=date(2026, 4, 1),
+        ):
+            subscribe_customer(self.customer_profile, self.regular, today=date(2026, 4, 1))
+            subscribe_customer(other_profile, self.student, today=date(2026, 4, 1))
+
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=50)
+        chicken_keys, beef_keys = self._split_keys(plan, 10)
+        assignments = self._full_main_assignments(plan, chicken_keys, beef_keys)
+        self._auth_admin()
+        create = self.client.post(self.schedules_url, {'plan_id': plan.pk}, format='json')
+        schedule_id = create.data['public_id']
+        self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {'assignments': assignments},
+            format='json',
+        )
+
+        with patch(
+            'orders.services.subscription_service.ensure_all_active_subscription_deliveries'
+        ) as mock_ensure_all, patch(
+            'orders.services.subscription_service.ensure_active_subscription_deliveries_for_meal'
+        ) as mock_ensure_meal:
+            with self.captureOnCommitCallbacks(execute=True):
+                pub = self.client.post(
+                    reverse(
+                        'meals:menu-schedules-publish',
+                        kwargs={'public_id': schedule_id},
+                    )
+                )
+            self.assertEqual(pub.status_code, status.HTTP_200_OK)
+            self.assertEqual(pub.data['status'], 'published')
+            mock_ensure_all.assert_not_called()
+            mock_ensure_meal.assert_not_called()
+            mock_enqueue.assert_called_once_with(self.regular.pk)
+
+        self.assertEqual(
+            CustomerSubscription.objects.filter(
+                status=CustomerSubscription.Status.ACTIVE
+            ).count(),
+            2,
+        )
+
+    @patch('orders.services.subscription_service.enqueue_ensure_for_meal')
+    def test_publish_validation_failure_does_not_enqueue(self, mock_enqueue):
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=50)
+        self._auth_admin()
+        create = self.client.post(self.schedules_url, {'plan_id': plan.pk}, format='json')
+        schedule_id = create.data['public_id']
+        self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {
+                'assignments': [
+                    {
+                        'service_date': '2026-04-01',
+                        'meal_period': 'lunch',
+                        'ingredient_ids': [self.chicken.id],
+                    }
+                ]
+            },
+            format='json',
+        )
+        pub = self.client.post(
+            reverse('meals:menu-schedules-publish', kwargs={'public_id': schedule_id})
+        )
+        self.assertEqual(pub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('incomplete_slots', pub.data)
+        mock_enqueue.assert_not_called()
+
+    def test_publish_smoke_scoped_ensure_creates_slots_for_matching_package_only(self):
+        """Smoke: after publish, meal-scoped ensure fills A slots; package B untouched."""
+        from orders.services.subscription_service import (
+            ensure_active_subscription_deliveries_for_meal,
+        )
+
+        wallet_settings = OrderWalletSettings.load()
+        wallet_settings.min_wallet_balance_to_order = Decimal('0.00')
+        wallet_settings.save()
+
+        self.regular.is_subscribable = True
+        self.regular.meal_period = MealCategory.MealPeriod.BOTH
+        self.regular.save(update_fields=['is_subscribable', 'meal_period', 'updated_at'])
+        self.student.is_subscribable = True
+        self.student.meal_period = MealCategory.MealPeriod.BOTH
+        self.student.save(update_fields=['is_subscribable', 'meal_period', 'updated_at'])
+
+        credit_wallet(get_or_create_wallet(self.customer_profile), Decimal('100.00'))
+        other_user = User.objects.create_user(
+            username='menu-customer-smoke-b',
+            email='menu-customer-smoke-b@example.com',
+            password='StrongPassword123',
+            is_active=True,
+        )
+        other_profile = CustomerProfile.objects.create(
+            user=other_user,
+            phone='1712345677',
+            occupation='student',
+            is_bachelor=True,
+            is_email_verified=True,
+        )
+        other_user.groups.add(self.customer_group)
+        credit_wallet(get_or_create_wallet(other_profile), Decimal('100.00'))
+
+        with patch(
+            'orders.services.subscription_service.published_schedule_for_meal',
+            return_value=None,
+        ), patch(
+            'orders.services.subscription_service.business_today',
+            return_value=date(2026, 4, 1),
+        ):
+            sub_a = subscribe_customer(
+                self.customer_profile, self.regular, today=date(2026, 4, 1)
+            )
+            sub_b = subscribe_customer(
+                other_profile, self.student, today=date(2026, 4, 1)
+            )
+        self.assertEqual(sub_a.deliveries.count(), 0)
+        self.assertEqual(sub_b.deliveries.count(), 0)
+
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=50)
+        chicken_keys, beef_keys = self._split_keys(plan, 10)
+        assignments = self._full_main_assignments(plan, chicken_keys, beef_keys)
+        self._auth_admin()
+        create = self.client.post(self.schedules_url, {'plan_id': plan.pk}, format='json')
+        schedule_id = create.data['public_id']
+        self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {'assignments': assignments},
+            format='json',
+        )
+
+        def run_ensure_inline(meal_id):
+            ensure_active_subscription_deliveries_for_meal(
+                meal_id, today=date(2026, 4, 1)
+            )
+
+        with patch(
+            'orders.services.subscription_service.enqueue_ensure_for_meal',
+            side_effect=run_ensure_inline,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                pub = self.client.post(
+                    reverse(
+                        'meals:menu-schedules-publish',
+                        kwargs={'public_id': schedule_id},
+                    )
+                )
+        self.assertEqual(pub.status_code, status.HTTP_200_OK)
+        self.assertEqual(pub.data['status'], 'published')
+        self.assertGreater(sub_a.deliveries.count(), 0)
+        self.assertTrue(
+            sub_a.deliveries.filter(service_date__year=2026, service_date__month=4).exists()
+        )
+        self.assertEqual(sub_b.deliveries.count(), 0)
 
     # --- 6.2 reopen guards ---
 

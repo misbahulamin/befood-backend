@@ -522,9 +522,12 @@ def publish_schedule(schedule: MonthlyMenuSchedule) -> MonthlyMenuSchedule:
     schedule.published_at = timezone.now()
     schedule.save(update_fields=['status', 'published_at', 'updated_at'])
 
-    from orders.services.subscription_service import ensure_all_active_subscription_deliveries
+    # Delivery fan-out is async: keep publish HTTP fast and avoid holding the
+    # schedule row lock while creating rolling-horizon OrderDelivery rows.
+    meal_id = schedule.plan.meal_category_id
+    from orders.services.subscription_service import enqueue_ensure_for_meal
 
-    ensure_all_active_subscription_deliveries()
+    transaction.on_commit(lambda mid=meal_id: enqueue_ensure_for_meal(mid))
     return schedule
 
 

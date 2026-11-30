@@ -109,6 +109,7 @@ sequenceDiagram
         Admin->>API: POST target/apply-sync/ {source_schedule_id}
     end
     Admin->>API: POST .../publish/
+    Note over Admin,API: Publish returns after status+price snapshot; delivery ensure is async
     Note over Admin,API: Kitchen reads full schedule; customers use today-menu
 ```
 
@@ -125,6 +126,24 @@ sequenceDiagram
 9. To edit again: `POST .../unpublish/` (clears slot price snapshots) → edit → publish.
 10. To reopen the **cycle plan**: unpublish schedule first if published; draft schedule and assignments are **preserved** on reopen. Sibling packages are never mutated.
 11. When the **servings matrix** is saved on a draft plan (`PUT .../lines/`), excess draft schedule assignments are **auto-trimmed** to match lower quotas (latest dates/dinner first). Ingredients removed from the plan lose all schedule assignments. Increases do not auto-add slots.
+
+### Publish vs async subscription delivery ensure
+
+`POST .../publish/` validates mains/quotas, snapshots prices, sets `status=published`, and returns **immediately** with the same `MonthlyMenuScheduleSerializer` body. It does **not** wait for rolling-horizon `OrderDelivery` creation for every active subscriber.
+
+After a successful publish commit:
+
+1. The backend enqueues `ensure_active_subscription_deliveries_for_meal(meal_id)` on a daemon thread (`transaction.on_commit` + same pattern as admin push).
+2. Only **ACTIVE** subscriptions for the **published package** are processed (other packages are untouched by this post-publish job).
+3. A daily managed cron (`0 22 * * *` UTC = 04:00 Asia/Dhaka) runs `ensure_subscription_deliveries` for **all** active subscriptions as a safety net (`scripts/cron/run_ensure_subscription_deliveries.sh`).
+
+**Eventual consistency:** for a few seconds after a large publish, some subscribers may still be missing new month slots. Refresh the admin delivery / subscription delivery list shortly after publish, or wait for the nightly cron.
+
+**Swagger verify:**
+
+1. Publish a complete draft → expect `200` and `status: published` quickly (no Network Error / gateway timeout).
+2. Open a matching-package subscriber’s delivery list → missing horizon slots for the published month appear shortly after.
+3. Confirm an unrelated package’s subscribers were not required for that publish’s ensure work.
 
 ---
 
@@ -349,6 +368,7 @@ After dinner reveal, `visible_periods` is `["lunch", "dinner"]` and both period 
 
 ```bash
 python manage.py test meals.tests.test_monthly_menu_schedule
+python manage.py test orders.tests.test_customer_subscription
 ```
 
 Manual checklist (Swagger `/api/docs/`):
@@ -357,15 +377,25 @@ Manual checklist (Swagger `/api/docs/`):
 - [ ] Create menu schedule from that plan
 - [ ] Reject schedule from draft plan
 - [ ] PUT assignments; overflow rejected
-- [ ] Publish fails until all mains filled; then succeeds
+- [ ] Publish fails until all mains filled; then succeeds **quickly** (async ensure)
+- [ ] Matching-package subscriber slots appear shortly after publish; other packages unchanged
 - [ ] Sync Student from Regular with unequal chicken quotas
 - [ ] Customer without order sees empty packages
 - [ ] Customer with order sees lunch only after 08:00, dinner after 16:00
 - [ ] Reopen blocked while schedule published; draft schedule preserved on reopen
+
+Managed cron (delivery ensure safety net):
+
+| Business (Asia/Dhaka) | UTC crontab | Wrapper |
+| --- | --- | --- |
+| 04:00 | `0 22 * * *` | `scripts/cron/run_ensure_subscription_deliveries.sh` |
+
+Log: `logs/cron-ensure-subscription-deliveries.log`. Installer: `scripts/cron/install_managed_cron.sh`.
 
 ---
 
 ## 10. Related
 
 - Cycle costing doc: [`meal-cycle-management.md`](./meal-cycle-management.md)
-- OpenSpec change: `openspec/changes/monthly-meal-menu-schedule/`
+- Subscription rolling slots: [`../../orders/docs/backend/customer-meal-subscription.md`](../../orders/docs/backend/customer-meal-subscription.md)
+- OpenSpec change: `openspec/changes/fix-menu-schedule-publish-timeout/`

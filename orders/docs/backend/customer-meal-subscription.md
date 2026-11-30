@@ -31,8 +31,8 @@ Example: lunch cutoff `02:00`, subscribe at `03:00` on a `both` plan → today�
 | Customer | `POST` | `/orders/` | **Retired** — always `409 SUBSCRIBE_REQUIRED` |
 | Customer | `GET` | `/orders/orderable-months/` | **Retired** — same `409` |
 | Customer | `GET` | `/orders/current-package/` | Active subscription payload (compat) |
-| Ops | command | `ensure_subscription_deliveries` | Daily rolling-horizon backfill |
-| Ops | publish | `publish_schedule` | Also runs ensure after menu publish |
+| Ops | command | `ensure_subscription_deliveries` | Daily rolling-horizon backfill (cron 04:00 Asia/Dhaka) |
+| Ops | publish | `publish_schedule` | Marks schedule published; **async** enqueues meal-scoped ensure (does not block HTTP) |
 
 ## Subscribe
 
@@ -79,6 +79,16 @@ Clients must display the API fee — do not hardcode amounts.
 - Do not generate after `status=cancelled`.
 - End of a month does **not** complete the subscription.
 - Cutoff eligibility applies only at **create** time for the current business day; re-running ensure does not flip an existing `scheduled` row to `skipped`.
+
+### Triggers
+
+| Trigger | Scope | Notes |
+|---------|-------|-------|
+| Subscribe | Single subscription | Synchronous inside subscribe |
+| Menu publish | ACTIVE subs for **published meal package only** | Async daemon thread after commit (`enqueue_ensure_for_meal`) |
+| Daily cron | All ACTIVE subscriptions | `0 22 * * *` UTC (= 04:00 Asia/Dhaka); wrapper `scripts/cron/run_ensure_subscription_deliveries.sh` |
+
+Bulk/cron paths use `return_deliveries=False` and prefetch delivery-address lookups to avoid N+1 / full-list reloads.
 
 ## Manual QA (cutoff-aware subscribe)
 
