@@ -25,6 +25,8 @@ from orders.services.order_service import FrozenWalletOrderError, InsufficientWa
 from orders.services.subscription_service import (
     AlreadySubscribedError,
     PlanUnavailableError,
+    ensure_active_subscription_deliveries_for_meal,
+    ensure_all_active_subscription_deliveries,
     ensure_subscription_deliveries,
     subscribe_customer,
 )
@@ -712,6 +714,93 @@ class CustomerSubscriptionAPITestCase(APITestCase):
     def test_ensure_command_processes_active_subscriptions(self):
         subscribe_customer(self.customer_profile, self.plan, today=date(2026, 7, 10))
         call_command('ensure_subscription_deliveries', date='2026-07-10')
+
+    def test_ensure_for_meal_scopes_to_matching_package(self):
+        other_plan = MealCategory.objects.create(
+            meal_name='Student Package',
+            total_price=Decimal('2000.00'),
+            meal_thumbnail=make_test_image('student-sub.jpg'),
+            meal_type=MealCategory.MealType.MONTHLY,
+            meal_period=MealCategory.MealPeriod.BOTH,
+            is_active=True,
+            is_subscribable=True,
+        )
+        sub_a = subscribe_customer(
+            self.customer_profile, self.plan, today=date(2026, 7, 10)
+        )
+        sub_b = subscribe_customer(
+            self.other_profile, other_plan, today=date(2026, 7, 10)
+        )
+        count_a_before = sub_a.deliveries.count()
+        count_b_before = sub_b.deliveries.count()
+        self.assertGreater(count_a_before, 0)
+        self.assertGreater(count_b_before, 0)
+
+        # Drop package-B slots so a full ensure would recreate them; meal-scoped
+        # ensure for package A must leave package B untouched.
+        sub_b.deliveries.all().delete()
+        self.assertEqual(sub_b.deliveries.count(), 0)
+
+        processed = ensure_active_subscription_deliveries_for_meal(
+            self.plan.pk, today=date(2026, 7, 10)
+        )
+        self.assertEqual(processed, 1)
+        self.assertEqual(sub_a.deliveries.count(), count_a_before)
+        self.assertEqual(sub_b.deliveries.count(), 0)
+
+        ensure_active_subscription_deliveries_for_meal(
+            other_plan.pk, today=date(2026, 7, 10)
+        )
+        self.assertEqual(sub_b.deliveries.count(), count_b_before)
+
+    def test_ensure_return_deliveries_false_skips_list_load(self):
+        subscription = subscribe_customer(
+            self.customer_profile, self.plan, today=date(2026, 7, 10)
+        )
+        before = subscription.deliveries.count()
+        result = ensure_subscription_deliveries(
+            subscription,
+            today=date(2026, 7, 10),
+            return_deliveries=False,
+        )
+        self.assertEqual(result, [])
+        self.assertEqual(subscription.deliveries.count(), before)
+
+        listed = ensure_subscription_deliveries(
+            subscription,
+            today=date(2026, 7, 10),
+            return_deliveries=True,
+        )
+        self.assertEqual(len(listed), before)
+
+    def test_ensure_all_active_rerun_is_idempotent(self):
+        subscription = subscribe_customer(
+            self.customer_profile, self.plan, today=date(2026, 7, 10)
+        )
+        first_count = ensure_all_active_subscription_deliveries(today=date(2026, 7, 10))
+        self.assertEqual(first_count, 1)
+        before = subscription.deliveries.count()
+        keys_before = set(
+            subscription.deliveries.values_list('service_date', 'meal_period')
+        )
+        statuses_before = {
+            (row.service_date, row.meal_period): row.status
+            for row in subscription.deliveries.all()
+        }
+
+        second_count = ensure_all_active_subscription_deliveries(today=date(2026, 7, 10))
+        self.assertEqual(second_count, 1)
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.deliveries.count(), before)
+        keys_after = set(
+            subscription.deliveries.values_list('service_date', 'meal_period')
+        )
+        self.assertEqual(keys_after, keys_before)
+        statuses_after = {
+            (row.service_date, row.meal_period): row.status
+            for row in subscription.deliveries.all()
+        }
+        self.assertEqual(statuses_after, statuses_before)
 
     @patch('orders.services.order_duration.timezone.localdate', return_value=date(2026, 7, 10))
     @patch('orders.services.order_service.timezone.localdate', return_value=date(2026, 7, 10))

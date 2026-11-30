@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from calendar import monthrange
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from django.db import transaction
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from meals.models import MealCategory
 from meals.services.package_menu import published_schedule_for_meal
 from meals.services.pricing import periods_for_meal_period
 from orders.models import CustomerSubscription, OrderDelivery
-from orders.services.delivery_address import resolve_and_apply_snapshot
+from orders.services.delivery_address import apply_delivery_snapshot
 from orders.services.meal_off import (
     CUTOFF_PASSED_NOTE,
     get_meal_off_settings,
@@ -28,6 +30,9 @@ from orders.services.order_service import (
     check_wallet_min_balance,
 )
 from orders.services.order_wallet_settings import get_order_wallet_settings
+from user_management.services.delivery_preference import build_delivery_address_lookup
+
+logger = logging.getLogger(__name__)
 
 ALREADY_SUBSCRIBED_ERROR = 'You already have an active meal subscription.'
 PLAN_UNAVAILABLE_ERROR = 'This meal plan is not available to subscribe.'
@@ -125,12 +130,17 @@ def _daterange(start: date, end: date):
         current += timedelta(days=1)
 
 
+def _subscription_deliveries_list(subscription: CustomerSubscription) -> list[OrderDelivery]:
+    return list(subscription.deliveries.order_by('service_date', 'meal_period', 'id'))
+
+
 def ensure_subscription_deliveries(
     subscription: CustomerSubscription,
     *,
     through_date: date | None = None,
     today: date | None = None,
     now: datetime | None = None,
+    return_deliveries: bool = True,
 ) -> list[OrderDelivery]:
     """
     Idempotently create delivery slots from started_on through the rolling horizon
@@ -138,19 +148,18 @@ def ensure_subscription_deliveries(
 
     New slots for the current business day whose meal-off cutoff has already passed
     are created as skipped (system / cutoff_passed). Existing rows are never updated.
+
+    Set ``return_deliveries=False`` on bulk/cron callers to skip reloading every
+    delivery row into memory when only creation side effects matter.
     """
     if subscription.status != CustomerSubscription.Status.ACTIVE:
-        return list(
-            subscription.deliveries.order_by('service_date', 'meal_period', 'id')
-        )
+        return _subscription_deliveries_list(subscription) if return_deliveries else []
 
     today = today or business_today()
     through_date = through_date or rolling_horizon_end(today)
     start = max(subscription.started_on, today)
     if start > through_date:
-        return list(
-            subscription.deliveries.order_by('service_date', 'meal_period', 'id')
-        )
+        return _subscription_deliveries_list(subscription) if return_deliveries else []
 
     settings_obj = get_meal_off_settings()
     tz = ZoneInfo(settings_obj.timezone)
@@ -172,6 +181,7 @@ def ensure_subscription_deliveries(
     published_months: dict[tuple[int, int], bool] = {}
     to_create: list[OrderDelivery] = []
     customer = subscription.customer
+    resolve_place = build_delivery_address_lookup(customer)
 
     for service_date in _daterange(start, through_date):
         key = (service_date.year, service_date.month)
@@ -213,13 +223,15 @@ def ensure_subscription_deliveries(
                     meal_period=meal_period,
                     status=OrderDelivery.DeliveryStatus.SCHEDULED,
                 )
-            resolve_and_apply_snapshot(delivery, customer)
+            apply_delivery_snapshot(delivery, resolve_place(service_date, meal_period))
             to_create.append(delivery)
             existing.add(slot_key)
 
     if to_create:
         OrderDelivery.objects.bulk_create(to_create)
-    return list(subscription.deliveries.order_by('service_date', 'meal_period', 'id'))
+    if return_deliveries:
+        return _subscription_deliveries_list(subscription)
+    return []
 
 
 def get_subscription_progress(
@@ -636,14 +648,64 @@ def build_subscription_cancel_response(
     }
 
 
+def ensure_active_subscription_deliveries_for_meal(
+    meal_id: int,
+    *,
+    today: date | None = None,
+) -> int:
+    """Ensure rolling-horizon slots for ACTIVE subscriptions of one meal package."""
+    today = today or business_today()
+    count = 0
+    qs = CustomerSubscription.objects.filter(
+        status=CustomerSubscription.Status.ACTIVE,
+        meal_id=meal_id,
+    ).select_related('meal', 'customer')
+    for subscription in qs.iterator():
+        ensure_subscription_deliveries(
+            subscription,
+            today=today,
+            return_deliveries=False,
+        )
+        count += 1
+    return count
+
+
 def ensure_all_active_subscription_deliveries(*, today: date | None = None) -> int:
-    """Cron/post-publish: ensure slots for every active subscription. Returns count processed."""
+    """Cron catch-all: ensure slots for every active subscription. Returns count processed."""
     today = today or business_today()
     count = 0
     qs = CustomerSubscription.objects.filter(
         status=CustomerSubscription.Status.ACTIVE
     ).select_related('meal', 'customer')
     for subscription in qs.iterator():
-        ensure_subscription_deliveries(subscription, today=today)
+        ensure_subscription_deliveries(
+            subscription,
+            today=today,
+            return_deliveries=False,
+        )
         count += 1
     return count
+
+
+def _run_ensure_for_meal(meal_id: int) -> None:
+    close_old_connections()
+    try:
+        ensure_active_subscription_deliveries_for_meal(meal_id)
+    except Exception:
+        logger.exception(
+            'Background ensure_active_subscription_deliveries_for_meal failed meal_id=%s',
+            meal_id,
+        )
+    finally:
+        close_old_connections()
+
+
+def enqueue_ensure_for_meal(meal_id: int) -> None:
+    """Start daemon-thread ensure for one meal package (mirrors admin push enqueue)."""
+    thread = threading.Thread(
+        target=_run_ensure_for_meal,
+        args=(meal_id,),
+        daemon=True,
+        name=f'ensure-deliveries-meal-{meal_id}',
+    )
+    thread.start()

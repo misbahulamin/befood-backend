@@ -156,6 +156,51 @@ def _fallback_place(customer_profile: CustomerProfile) -> CustomerDeliveryPlace 
     return None
 
 
+def build_delivery_address_lookup(customer_profile: CustomerProfile):
+    """
+    Prefetch day overrides + period defaults once for bulk slot creation.
+
+    Returns a callable ``resolve(service_date, meal_period) -> place | None``
+    that mirrors ``resolve_delivery_address`` without per-slot queries (except
+    a one-time fallback lookup when defaults/overrides miss).
+    """
+    overrides = {
+        (row.weekday, row.meal_period): row.place
+        for row in MealDeliveryDayOverride.objects.filter(
+            customer_profile=customer_profile,
+            place__is_active=True,
+        ).select_related('place')
+    }
+    pref = (
+        MealDeliveryPreference.objects.filter(customer_profile=customer_profile)
+        .select_related('lunch_place', 'dinner_place')
+        .first()
+    )
+    fallback_loaded = False
+    fallback_place: CustomerDeliveryPlace | None = None
+
+    def resolve(service_date: date, meal_period: str) -> CustomerDeliveryPlace | None:
+        nonlocal fallback_loaded, fallback_place
+        if meal_period not in ('lunch', 'dinner'):
+            raise DeliveryPreferenceError(
+                'meal_period must be lunch or dinner.', code='validation'
+            )
+        weekday = _iso_weekday_monday0(service_date)
+        place = overrides.get((weekday, meal_period))
+        if place is not None:
+            return place
+        if pref is not None:
+            default_place = pref.lunch_place if meal_period == 'lunch' else pref.dinner_place
+            if default_place is not None and default_place.is_active:
+                return default_place
+        if not fallback_loaded:
+            fallback_place = _fallback_place(customer_profile)
+            fallback_loaded = True
+        return fallback_place
+
+    return resolve
+
+
 def resolve_delivery_address(
     customer_profile: CustomerProfile,
     service_date: date,
