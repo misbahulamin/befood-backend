@@ -56,6 +56,11 @@ class MonthlyMenuScheduleSerializer(serializers.ModelSerializer):
         source='plan.meal_category.meal_name',
         read_only=True,
     )
+    meal_period = serializers.CharField(
+        source='plan.meal_category.meal_period',
+        read_only=True,
+        help_text='Package meal_period (lunch, dinner, or both) for required schedule slots.',
+    )
     cycle_year = serializers.IntegerField(source='plan.cycle.year', read_only=True)
     cycle_month = serializers.IntegerField(source='plan.cycle.month', read_only=True)
     plan_status = serializers.CharField(source='plan.status', read_only=True)
@@ -74,6 +79,7 @@ class MonthlyMenuScheduleSerializer(serializers.ModelSerializer):
             'cycle_month',
             'meal_category_id',
             'meal_category_name',
+            'meal_period',
             'plan_status',
             'status',
             'notes',

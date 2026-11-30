@@ -8,8 +8,8 @@ After a **meal cycle plan** is finalized (how many times each ingredient is serv
 
 1. Finalize a cycle plan for a package (Regular, Student, …) for a month.
 2. Create a monthly menu schedule for that plan.
-3. Assign ingredients to each `(date, lunch|dinner)` slot — never more than the plan’s `servings_count`.
-4. Publish when every slot has exactly one **main** protein. Publish also **locks** each slot’s subscriber `final_meal_price` (ingredient + operational + plan profit). Unpublish clears those snapshots; republish recomputes from catalog costs at that time.
+3. Assign ingredients to each required `(date, lunch|dinner)` slot — never more than the plan’s `servings_count`. Required periods come from the package `meal_period` (`lunch` → lunch only; `dinner` → dinner only; `both` → lunch and dinner).
+4. Publish when every **required** slot has exactly one **main** protein (main count matches package expected servings for the month, not always `cycle.total_meals`). Publish also **locks** each slot’s subscriber `final_meal_price` (ingredient + operational + plan profit). Unpublish clears those snapshots; republish recomputes from catalog costs at that time.
 5. Admin schedule detail also returns **Instant** pricing for the same cost basis using live `InstantMealSettings.profit_percent` (does not rewrite subscriber snapshots).
 6. Kitchen uses the full month (admin only). Customers with an active order only see **today’s** menu after reveal times (default lunch 08:00, dinner 16:00, `Asia/Dhaka`).
 7. Delivery wallet charges use the published slot final price — **not** package average `per_meal_rate` and **not** Instant display price.
@@ -32,14 +32,24 @@ After a **meal cycle plan** is finalized (how many times each ingredient is serv
 ## 2. Mental model
 
 ```
-MealCycle (2026-07 → 31 days → 62 meals)
+MealCycle (2026-07 → 31 days → 62 meals for both-period packages)
   └── MealCyclePlan (finalized) — Chicken × 20, Beef × 42, …
-        └── MonthlyMenuSchedule (draft | published)
-              └── MonthlyMenuSlot (date + lunch|dinner)
+        └── MonthlyMenuSchedule (draft | published; exposes package meal_period)
+              └── MonthlyMenuSlot (date + lunch|dinner; only periods required by package)
                     ├── final_meal_price_snapshot (subscriber, locked on publish)
                     ├── ingredient_cost_snapshot / operational_cost_snapshot / profit_snapshot
                     └── MonthlyMenuSlotItem (ingredient)
 ```
+
+**Package `meal_period` → required slots:**
+
+| Package `meal_period` | Required slots per day | Expected mains (monthly package, 31-day month) |
+| --- | --- | --- |
+| `lunch` | lunch only | 31 |
+| `dinner` | dinner only | 31 |
+| `both` (default / legacy) | lunch + dinner | 62 |
+
+Out-of-period assignments (e.g. dinner on a lunch-only package) are rejected on save.
 
 **Dual pricing (admin detail only):**
 
@@ -57,7 +67,7 @@ Each **meal package × month** has its own schedule. Publishing Premium July nev
 | --- | --- |
 | Quota | From cycle plan line `servings_count` — hard cap on schedule assignments |
 | Slot | One calendar date + `lunch` or `dinner` |
-| Main | At most one plan-line `product_role=main` per slot; publish requires every slot filled |
+| Main | At most one plan-line `product_role=main` per slot; publish requires every **required** period filled |
 | Role source | Slot validation/publish resolve `product_role` from linked `MealCyclePlanLine`, not the ingredient catalog |
 | Customer hide | `is_customer_visible=false` ingredients stay on admin schedule; omitted from today-menu / package-menu |
 | Sync | Suggest copying another package’s calendar without exceeding this package’s quotas |
@@ -121,7 +131,7 @@ sequenceDiagram
 4. `PUT .../assignments/` with all slots you want to set (bulk replace).
 5. Check `GET .../quota-summary/` — no `over_quota`, mains progressing toward full month.
 6. Optionally sync another package from a source schedule.
-7. `POST .../publish/` when every date×period has exactly one main (locks per-slot `final_meal_price`).
+7. `POST .../publish/` when every **required** date×period (per package `meal_period`) has exactly one main (locks per-slot `final_meal_price`). Lunch-only may publish with dinner empty; `both` still requires lunch and dinner.
 8. Optionally `PATCH /meals/menu-reveal-settings/` for reveal clocks.
 9. To edit again: `POST .../unpublish/` (clears slot price snapshots) → edit → publish.
 10. To reopen the **cycle plan**: unpublish schedule first if published; draft schedule and assignments are **preserved** on reopen. Sibling packages are never mutated.
@@ -169,6 +179,7 @@ Success `201` (important fields):
   "cycle_year": 2026,
   "cycle_month": 7,
   "meal_category_name": "Regular Package",
+  "meal_period": "both",
   "status": "draft",
   "assignments": [],
   "quota_summary": [
@@ -340,7 +351,8 @@ After dinner reveal, `visible_periods` is `["lunch", "dinner"]` and both period 
 | Ingredient on plan | Assign / sync apply |
 | Used ≤ planned servings | Assign / sync apply |
 | ≤ 1 main per slot | Assign / sync apply |
-| Every slot has exactly 1 main | Publish |
+| Every required period slot has exactly 1 main (per package meal_period) | Publish |
+| Out-of-period slot rejected for lunch-/dinner-only packages | Assign / sync apply |
 | Non-mains may under-fill | Publish allowed |
 | Published schedule blocks plan reopen | Reopen cycle plan |
 | Draft schedule preserved on plan reopen | Reopen cycle plan |

@@ -2,20 +2,21 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
-from math import ceil, floor
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from meals.models import MonthlyMenuSchedule, MonthlyMenuSlot
 from meals.services.menu_schedule import (
-    MEAL_PERIODS,
     build_quota_summary,
     expected_slot_keys,
+    package_meal_period_for_plan,
+    recommended_period_split,
     replace_schedule_assignments,
     serialize_schedule_assignments,
 )
 from meals.services.plan_roles import MAIN_ROLE
+from meals.services.pricing import periods_for_meal_period
+from meals.models import MonthlyMenuSchedule
 
 
 def _slot_main_map(schedule: MonthlyMenuSchedule) -> dict[tuple[date, str], int | None]:
@@ -67,12 +68,42 @@ def build_divergence_warnings(
     if len(schedules) < 2:
         return []
     cycle = schedules[0].plan.cycle
-    keys = expected_slot_keys(cycle.year, cycle.month)
     main_maps = {s.id: _slot_main_map(s) for s in schedules}
+    schedule_periods = {
+        s.id: set(periods_for_meal_period(package_meal_period_for_plan(s.plan)))
+        for s in schedules
+    }
+    # Only periods required by at least two packages can diverge across them.
+    mutual_periods: set[str] = set()
+    period_lists = list(schedule_periods.values())
+    for idx, periods in enumerate(period_lists):
+        for other in period_lists[idx + 1 :]:
+            mutual_periods |= periods & other
+
+    if not mutual_periods:
+        return []
+
+    # Build date keys only for mutual periods (union of per-schedule expected keys
+    # filtered to mutual periods keeps one canonical ordering).
+    keys: list[tuple[date, str]] = []
+    seen: set[tuple[date, str]] = set()
+    for s in schedules:
+        for key in expected_slot_keys(
+            cycle.year,
+            cycle.month,
+            package_meal_period_for_plan(s.plan),
+        ):
+            if key[1] in mutual_periods and key not in seen:
+                seen.add(key)
+                keys.append(key)
+    keys.sort(key=lambda item: (item[0], item[1]))
+
     warnings = []
     for service_date, meal_period in keys:
         package_mains = {}
         for s in schedules:
+            if meal_period not in schedule_periods[s.id]:
+                continue
             mid = main_maps[s.id].get((service_date, meal_period))
             if mid is not None:
                 package_mains[s.plan.meal_category_id] = {
@@ -103,7 +134,8 @@ def build_sync_suggestion(
         raise ValidationError({'target': 'Source and target schedules must be different.'})
 
     cycle = target.plan.cycle
-    keys = expected_slot_keys(cycle.year, cycle.month)
+    target_meal_period = package_meal_period_for_plan(target.plan)
+    keys = expected_slot_keys(cycle.year, cycle.month, target_meal_period)
     source_items = _slot_all_items_map(source)
     source_mains = _slot_main_map(source)
     target_quotas = _plan_quotas(target)
@@ -139,7 +171,10 @@ def build_sync_suggestion(
     goals = {}
     for iid in main_ids:
         r = remaining[iid]
-        lunch_goal, dinner_goal = ceil(r / 2), floor(r / 2)
+        lunch_goal, dinner_goal = recommended_period_split(
+            r,
+            meal_period=target_meal_period,
+        )
         # Add already placed from mirror
         goals[iid] = {
             'lunch': period_counts[iid]['lunch'] + lunch_goal,

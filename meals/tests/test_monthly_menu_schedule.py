@@ -22,13 +22,15 @@ from meals.models import (
     MonthlyMenuSchedule,
     MonthlyMenuSlotItem,
 )
-from meals.services.cycle_calculations import finalize_plan, reopen_plan
+from meals.services.cycle_calculations import finalize_plan, plan_expected_servings, reopen_plan
 from meals.services.menu_schedule import (
     expected_slot_keys,
+    package_meal_period_for_plan,
     publish_schedule,
+    recommended_period_split,
     replace_schedule_assignments,
 )
-from meals.services.menu_sync import build_sync_suggestion
+from meals.services.menu_sync import build_divergence_warnings, build_sync_suggestion
 from orders.models import CustomerSubscription, Order, OrderWalletSettings
 from orders.services.subscription_service import subscribe_customer
 from user_management.models import AdminProfile, CustomerProfile
@@ -119,9 +121,9 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         ensure_operational_cost_month(year, month, items=[])
         cycle, _ = MealCycle.objects.get_or_create(year=year, month=month)
         plan = MealCyclePlan.objects.create(cycle=cycle, meal_category=meal)
-        total = cycle.total_meals
+        expected = plan_expected_servings(plan)
         if rice_count is None:
-            rice_count = total
+            rice_count = expected
         MealCyclePlanLine.objects.create(
             plan=plan, ingredient=self.chicken, product_role=MealCyclePlanLine.ProductRole.MAIN, servings_count=chicken_count
         )
@@ -131,12 +133,16 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         MealCyclePlanLine.objects.create(
             plan=plan, ingredient=self.rice, product_role=MealCyclePlanLine.ProductRole.STAPLE, servings_count=rice_count
         )
-        assert chicken_count + beef_count == total
+        assert chicken_count + beef_count == expected
         return finalize_plan(plan)
 
     def _full_main_assignments(self, plan, chicken_slots, beef_slots):
-        """Build assignments covering every slot with exactly one main (+ rice)."""
-        keys = expected_slot_keys(plan.cycle.year, plan.cycle.month)
+        """Build assignments covering every required slot with exactly one main (+ rice)."""
+        keys = expected_slot_keys(
+            plan.cycle.year,
+            plan.cycle.month,
+            package_meal_period_for_plan(plan),
+        )
         assert len(chicken_slots) + len(beef_slots) == len(keys)
         chicken_set = set(chicken_slots)
         beef_set = set(beef_slots)
@@ -158,7 +164,11 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         return assignments
 
     def _split_keys(self, plan, chicken_count):
-        keys = expected_slot_keys(plan.cycle.year, plan.cycle.month)
+        keys = expected_slot_keys(
+            plan.cycle.year,
+            plan.cycle.month,
+            package_meal_period_for_plan(plan),
+        )
         return keys[:chicken_count], keys[chicken_count:]
 
     # --- 6.1 create / quota / publish ---
@@ -790,6 +800,167 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         )
         self.assertEqual(after.data['assignments'], before.data['assignments'])
 
+    # --- period-aware required slots ---
+
+    def test_expected_slot_keys_respects_meal_period(self):
+        both_keys = expected_slot_keys(2026, 4, 'both')
+        lunch_keys = expected_slot_keys(2026, 4, 'lunch')
+        dinner_keys = expected_slot_keys(2026, 4, 'dinner')
+        legacy_keys = expected_slot_keys(2026, 4, None)
+        self.assertEqual(len(both_keys), 60)
+        self.assertEqual(len(lunch_keys), 30)
+        self.assertEqual(len(dinner_keys), 30)
+        self.assertEqual(both_keys, legacy_keys)
+        self.assertTrue(all(period == 'lunch' for _, period in lunch_keys))
+        self.assertTrue(all(period == 'dinner' for _, period in dinner_keys))
+        self.assertEqual(
+            {period for _, period in both_keys},
+            {'lunch', 'dinner'},
+        )
+
+    def test_schedule_detail_exposes_package_meal_period(self):
+        self.regular.meal_period = MealCategory.MealPeriod.LUNCH
+        self.regular.save(update_fields=['meal_period', 'updated_at'])
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=20)
+        self._auth_admin()
+        create = self.client.post(self.schedules_url, {'plan_id': plan.pk}, format='json')
+        self.assertEqual(create.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create.data['meal_period'], 'lunch')
+        detail = self.client.get(
+            reverse('meals:menu-schedules-detail', kwargs={'public_id': create.data['public_id']})
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data['meal_period'], 'lunch')
+
+    def test_assignment_rejects_dinner_on_lunch_only_package(self):
+        self.regular.meal_period = MealCategory.MealPeriod.LUNCH
+        self.regular.save(update_fields=['meal_period', 'updated_at'])
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=20)
+        self._auth_admin()
+        schedule_id = self.client.post(
+            self.schedules_url, {'plan_id': plan.pk}, format='json'
+        ).data['public_id']
+        response = self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {
+                'assignments': [
+                    {
+                        'service_date': '2026-04-01',
+                        'meal_period': 'dinner',
+                        'ingredient_ids': [self.chicken.id],
+                    }
+                ]
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_publish_lunch_only_succeeds_with_dinner_empty(self):
+        self.regular.meal_period = MealCategory.MealPeriod.LUNCH
+        self.regular.save(update_fields=['meal_period', 'updated_at'])
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=20)
+        chicken_keys, beef_keys = self._split_keys(plan, 10)
+        assignments = self._full_main_assignments(plan, chicken_keys, beef_keys)
+        self.assertTrue(all(a['meal_period'] == 'lunch' for a in assignments))
+        self.assertEqual(len(assignments), 30)
+        self._auth_admin()
+        schedule_id = self.client.post(
+            self.schedules_url, {'plan_id': plan.pk}, format='json'
+        ).data['public_id']
+        put = self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {'assignments': assignments},
+            format='json',
+        )
+        self.assertEqual(put.status_code, status.HTTP_200_OK)
+        pub = self.client.post(
+            reverse('meals:menu-schedules-publish', kwargs={'public_id': schedule_id})
+        )
+        self.assertEqual(pub.status_code, status.HTTP_200_OK)
+        self.assertEqual(pub.data['status'], 'published')
+        self.assertEqual(pub.data['meal_period'], 'lunch')
+
+    def test_publish_both_still_rejects_missing_dinner(self):
+        plan = self._finalize_plan(self.regular, 2026, 4, chicken_count=10, beef_count=50)
+        lunch_only = [
+            {
+                'service_date': f'2026-04-{day:02d}',
+                'meal_period': 'lunch',
+                'ingredient_ids': [
+                    self.chicken.id if day <= 10 else self.beef.id,
+                    self.rice.id,
+                ],
+            }
+            for day in range(1, 31)
+        ]
+        self._auth_admin()
+        schedule_id = self.client.post(
+            self.schedules_url, {'plan_id': plan.pk}, format='json'
+        ).data['public_id']
+        put = self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': schedule_id}),
+            {'assignments': lunch_only},
+            format='json',
+        )
+        self.assertEqual(put.status_code, status.HTTP_200_OK)
+        pub = self.client.post(
+            reverse('meals:menu-schedules-publish', kwargs={'public_id': schedule_id})
+        )
+        self.assertEqual(pub.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('incomplete_slots', pub.data)
+        # Django ValidationError flattens nested dicts; dinner incompleteness still appears.
+        flattened = str(pub.data['incomplete_slots'])
+        self.assertIn('dinner', flattened)
+
+    def test_sync_lunch_only_target_ignores_dinner_source_slots(self):
+        self.student.meal_period = MealCategory.MealPeriod.LUNCH
+        self.student.save(update_fields=['meal_period', 'updated_at'])
+        regular_plan = self._finalize_plan(
+            self.regular, 2026, 4, chicken_count=12, beef_count=48
+        )
+        student_plan = self._finalize_plan(
+            self.student, 2026, 4, chicken_count=10, beef_count=20
+        )
+        chicken_keys, beef_keys = self._split_keys(regular_plan, 12)
+        regular_assignments = self._full_main_assignments(
+            regular_plan, chicken_keys, beef_keys
+        )
+        self._auth_admin()
+        regular_id = self.client.post(
+            self.schedules_url, {'plan_id': regular_plan.pk}, format='json'
+        ).data['public_id']
+        student_id = self.client.post(
+            self.schedules_url, {'plan_id': student_plan.pk}, format='json'
+        ).data['public_id']
+        self.client.put(
+            reverse('meals:menu-schedules-assignments', kwargs={'public_id': regular_id}),
+            {'assignments': regular_assignments},
+            format='json',
+        )
+        suggestion = self.client.post(
+            reverse('meals:menu-schedules-sync-suggestions', kwargs={'public_id': student_id}),
+            {'source_schedule_id': regular_id},
+            format='json',
+        )
+        self.assertEqual(suggestion.status_code, status.HTTP_200_OK)
+        self.assertTrue(
+            all(entry['meal_period'] == 'lunch' for entry in suggestion.data['assignments'])
+        )
+        self.assertTrue(
+            all(slot['meal_period'] == 'lunch' for slot in suggestion.data['unfilled_main_slots'])
+        )
+        self.assertTrue(
+            all(
+                warning['meal_period'] != 'dinner'
+                for warning in suggestion.data['divergence_warnings']
+            )
+        )
+
+    def test_recommended_period_split_single_period_and_both(self):
+        self.assertEqual(recommended_period_split(3, meal_period='both'), (2, 1))
+        self.assertEqual(recommended_period_split(3, meal_period='lunch'), (3, 0))
+        self.assertEqual(recommended_period_split(3, meal_period='dinner'), (0, 3))
+
     # --- 6.3 sync ---
 
     def test_sync_suggestion_respects_unequal_chicken_quota(self):
@@ -1034,3 +1205,68 @@ class MenuSyncServiceTestCase(APITestCase):
             1 for a in suggestion['assignments'] if self.chicken.id in a['ingredient_ids']
         )
         self.assertEqual(chicken_count, 10)
+
+    def test_lunch_only_suggestion_places_remaining_on_lunch(self):
+        self.student.meal_period = MealCategory.MealPeriod.LUNCH
+        self.student.save(update_fields=['meal_period', 'updated_at'])
+        cycle = MealCycle.objects.create(year=2026, month=4)
+        r_plan = MealCyclePlan.objects.create(
+            cycle=cycle,
+            meal_category=self.regular,
+            status=MealCyclePlan.Status.FINALIZED,
+        )
+        s_plan = MealCyclePlan.objects.create(
+            cycle=cycle,
+            meal_category=self.student,
+            status=MealCyclePlan.Status.FINALIZED,
+        )
+        MealCyclePlanLine.objects.create(
+            plan=r_plan,
+            ingredient=self.chicken,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=12,
+        )
+        MealCyclePlanLine.objects.create(
+            plan=r_plan,
+            ingredient=self.beef,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=48,
+        )
+        MealCyclePlanLine.objects.create(
+            plan=s_plan,
+            ingredient=self.chicken,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=10,
+        )
+        MealCyclePlanLine.objects.create(
+            plan=s_plan,
+            ingredient=self.beef,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=20,
+        )
+
+        r_sched = MonthlyMenuSchedule.objects.create(plan=r_plan)
+        s_sched = MonthlyMenuSchedule.objects.create(plan=s_plan)
+        keys = expected_slot_keys(2026, 4, 'both')
+        assignments = []
+        for i, key in enumerate(keys):
+            main = self.chicken.id if i < 12 else self.beef.id
+            assignments.append(
+                {
+                    'service_date': key[0],
+                    'meal_period': key[1],
+                    'ingredient_ids': [main],
+                }
+            )
+        replace_schedule_assignments(r_sched, assignments)
+        suggestion = build_sync_suggestion(r_sched, s_sched)
+        self.assertTrue(
+            all(entry['meal_period'] == 'lunch' for entry in suggestion['assignments'])
+        )
+        self.assertEqual(len(suggestion['assignments']), 30)
+        self.assertFalse(
+            any(w['meal_period'] == 'dinner' for w in suggestion['divergence_warnings'])
+        )
+        # Empty dinner on lunch-only must not create a mutual dinner divergence.
+        warnings = build_divergence_warnings([r_sched, s_sched])
+        self.assertFalse(any(w['meal_period'] == 'dinner' for w in warnings))

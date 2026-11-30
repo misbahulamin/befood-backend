@@ -19,7 +19,11 @@ from meals.models import (
 )
 from meals.services.instant_meals import get_instant_meal_settings
 from meals.services.plan_roles import MAIN_ROLE, plan_ingredient_role_map
-from meals.services.pricing import calculate_meal_price, _quantize_money
+from meals.services.pricing import (
+    calculate_meal_price,
+    periods_for_meal_period,
+    _quantize_money,
+)
 from meals.services.slot_pricing import (
     clear_price_snapshots_for_schedule,
     snapshot_prices_for_schedule,
@@ -32,14 +36,38 @@ MEAL_PERIODS = (
 )
 
 
-def expected_slot_keys(year: int, month: int) -> list[tuple[date, str]]:
+def resolve_package_meal_period(meal_period: str | None) -> str:
+    """Treat missing/legacy package period as both (lunch + dinner)."""
+    if not meal_period:
+        return 'both'
+    return meal_period
+
+
+def expected_slot_keys(
+    year: int,
+    month: int,
+    meal_period: str | None = 'both',
+) -> list[tuple[date, str]]:
+    """
+    Required (service_date, meal_period) keys for a cycle month.
+
+    ``meal_period`` follows ``MealCategory.meal_period`` (lunch / dinner / both).
+    Missing or empty values default to both for legacy callers.
+    """
+    periods = periods_for_meal_period(resolve_package_meal_period(meal_period))
     days = calendar.monthrange(year, month)[1]
     keys: list[tuple[date, str]] = []
     for day in range(1, days + 1):
         service_date = date(year, month, day)
-        for period in MEAL_PERIODS:
+        for period in periods:
             keys.append((service_date, period))
     return keys
+
+
+def package_meal_period_for_plan(plan: MealCyclePlan) -> str:
+    return resolve_package_meal_period(
+        getattr(getattr(plan, 'meal_category', None), 'meal_period', None)
+    )
 
 
 def _plan_quota_map(plan: MealCyclePlan) -> dict[int, int]:
@@ -245,6 +273,9 @@ def _validate_assignment_matrix(
     if not quotas:
         raise ValidationError({'assignments': 'Linked cycle plan has no ingredient lines.'})
 
+    package_period = package_meal_period_for_plan(plan)
+    allowed_periods = set(periods_for_meal_period(package_period))
+
     normalized: dict[tuple[date, str], list[int]] = {}
     for entry in assignments:
         service_date = entry['service_date']
@@ -254,6 +285,15 @@ def _validate_assignment_matrix(
         if meal_period not in MEAL_PERIODS:
             raise ValidationError(
                 {'meal_period': f'Invalid meal_period "{meal_period}". Use lunch or dinner.'}
+            )
+        if meal_period not in allowed_periods:
+            raise ValidationError(
+                {
+                    'meal_period': (
+                        f'Meal period "{meal_period}" is not allowed for this package '
+                        f'(meal_period={package_period}).'
+                    )
+                }
             )
         if service_date not in allowed_dates:
             raise ValidationError(
@@ -448,7 +488,11 @@ def replace_schedule_assignments(
 
 def find_incomplete_main_slots(schedule: MonthlyMenuSchedule) -> list[dict]:
     cycle = schedule.plan.cycle
-    expected = expected_slot_keys(cycle.year, cycle.month)
+    expected = expected_slot_keys(
+        cycle.year,
+        cycle.month,
+        package_meal_period_for_plan(schedule.plan),
+    )
     roles = plan_ingredient_role_map(schedule.plan)
     slots = {
         (slot.service_date, slot.meal_period): slot
@@ -494,7 +538,7 @@ def find_incomplete_main_slots(schedule: MonthlyMenuSchedule) -> list[dict]:
 def publish_schedule(schedule: MonthlyMenuSchedule) -> MonthlyMenuSchedule:
     schedule = (
         MonthlyMenuSchedule.objects.select_for_update()
-        .select_related('plan__cycle')
+        .select_related('plan__cycle', 'plan__meal_category')
         .get(pk=schedule.pk)
     )
     if schedule.is_published:
@@ -504,7 +548,10 @@ def publish_schedule(schedule: MonthlyMenuSchedule) -> MonthlyMenuSchedule:
     if incomplete:
         raise ValidationError(
             {
-                'publish': 'Every date and meal period must have exactly one main ingredient.',
+                'publish': (
+                    'Every required date and meal period for this package must have '
+                    'exactly one main ingredient.'
+                ),
                 'incomplete_slots': incomplete,
             }
         )
@@ -550,10 +597,24 @@ def unpublish_schedule(schedule: MonthlyMenuSchedule) -> MonthlyMenuSchedule:
     return schedule
 
 
-def recommended_period_split(remaining: int) -> tuple[int, int]:
-    """Odd remainder prefers lunch."""
+def recommended_period_split(
+    remaining: int,
+    *,
+    meal_period: str | None = 'both',
+) -> tuple[int, int]:
+    """
+    Return (lunch, dinner) placement goals for remaining main servings.
+
+    Single-period packages place all remaining into that period.
+    For ``both``, odd remainder prefers lunch.
+    """
     if remaining <= 0:
         return 0, 0
+    periods = periods_for_meal_period(resolve_package_meal_period(meal_period))
+    if periods == ['lunch']:
+        return remaining, 0
+    if periods == ['dinner']:
+        return 0, remaining
     lunch = ceil(remaining / 2)
     dinner = floor(remaining / 2)
     return lunch, dinner
