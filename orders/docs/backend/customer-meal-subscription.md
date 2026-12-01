@@ -52,8 +52,11 @@ Service: `subscribe_customer` in `orders/services/subscription_service.py`.
 
 Canonical calculator: `wallet.services.subscription_delivery_fee.calculate_subscription_delivery_fee`:
 
+When the plan’s live `is_free_delivery` flag is true, fee is `0.00` with `fee_rule_code=free_delivery` (no historical snapshot on `CustomerSubscription` — toggling the flag on a plan with active subscribers changes the next quote/charge). **Caution:** operators should not flip Free Delivery on busy live plans without understanding that impact.
+
 | Preference | Quantity | Fee (BDT) |
 |------------|----------|-----------|
+| *(any, when `is_free_delivery`)* | any | 0 (`free_delivery`) |
 | lunch / dinner | any | 200 |
 | both | 1–3 | 400 |
 | both | 4–5 | 350 |

@@ -57,6 +57,13 @@ class MealCategory(models.Model):
             'open-ended meal plan (Student/Regular/Premium style).'
         ),
     )
+    is_free_delivery = models.BooleanField(
+        default=False,
+        help_text=(
+            'When true, subscription delivery fee is waived for this plan '
+            '(live flag at quote/charge time; toggling affects active subscribers).'
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

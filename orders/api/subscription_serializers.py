@@ -42,6 +42,7 @@ class CustomerSubscriptionPlanSerializer(serializers.ModelSerializer):
             'pricing_status',
             'is_active',
             'is_subscribable',
+            'is_free_delivery',
         )
         read_only_fields = fields
 
@@ -69,6 +70,7 @@ class AdminSubscriptionPlanSerializer(serializers.ModelSerializer):
             'total_price',
             'is_active',
             'is_subscribable',
+            'is_free_delivery',
             'created_at',
             'updated_at',
         )
@@ -221,9 +223,14 @@ class SubscriptionFeeSummaryMixin(serializers.Serializer):
         cache = self.context.setdefault('_subscription_fee_cache', {})
         if obj.pk not in cache:
             try:
+                meal = getattr(obj, 'meal', None)
                 cache[obj.pk] = format_fee_summary(
                     calculate_subscription_delivery_fee(
-                        obj.meal_period_snapshot, getattr(obj, 'quantity', 1) or 1
+                        obj.meal_period_snapshot,
+                        getattr(obj, 'quantity', 1) or 1,
+                        is_free_delivery=bool(
+                            meal and getattr(meal, 'is_free_delivery', False)
+                        ),
                     )
                 )
             except SubscriptionDeliveryFeeError:
@@ -295,7 +302,11 @@ class SubscriptionQuoteSerializer(serializers.Serializer):
             )
             qty = normalize_subscription_quantity(attrs.get('quantity', 1))
             summary = format_fee_summary(
-                calculate_subscription_delivery_fee(effective, qty)
+                calculate_subscription_delivery_fee(
+                    effective,
+                    qty,
+                    is_free_delivery=bool(meal.is_free_delivery),
+                )
             )
         except SubscriptionError as exc:
             raise serializers.ValidationError({'meal_preference': [str(exc)]})
