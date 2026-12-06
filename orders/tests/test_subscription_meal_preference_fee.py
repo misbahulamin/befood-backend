@@ -87,6 +87,17 @@ class SubscriptionDeliveryFeeUnitTest(APITestCase):
         self.assertEqual(summary['fee_rule_code'], 'both_q_1_3')
         self.assertEqual(summary['quantity'], 2)
 
+    def test_free_delivery_plan_waives_fee(self):
+        result = calculate_subscription_delivery_fee(
+            'both', 4, is_free_delivery=True
+        )
+        self.assertEqual(result['amount'], Decimal('0.00'))
+        self.assertEqual(result['fee_rule_code'], 'free_delivery')
+        self.assertEqual(result['quantity'], 4)
+        summary = format_fee_summary(result)
+        self.assertEqual(summary['monthly_delivery_fee'], '0.00')
+        self.assertEqual(summary['fee_rule_code'], 'free_delivery')
+
 
 @override_settings(
     MEDIA_ROOT='test_media',
@@ -260,6 +271,22 @@ class SubscriptionMealPreferenceAPITestCase(APITestCase):
         self.assertEqual(response.data['meal_preference'], 'both')
         self.assertEqual(CustomerSubscription.objects.count(), before_subs)
         self.assertEqual(WalletTransaction.objects.count(), before_txns)
+
+    def test_quote_free_delivery_plan_returns_zero_fee(self):
+        self.both_plan.is_free_delivery = True
+        self.both_plan.save(update_fields=['is_free_delivery', 'updated_at'])
+        response = self.client.post(
+            self.quote_url,
+            {
+                'plan_public_id': str(self.both_plan.public_id),
+                'meal_preference': 'both',
+                'quantity': 4,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['monthly_delivery_fee'], '0.00')
+        self.assertEqual(response.data['fee_rule_code'], 'free_delivery')
 
     def test_quote_invalid_preference(self):
         response = self.client.post(

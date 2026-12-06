@@ -6,7 +6,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.utils.dateparse import parse_datetime
-from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import mixins, status, viewsets
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -14,16 +14,25 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from notifications.api.admin_notification_serializers import (
+    PushAudiencePreviewResponseSerializer,
     PushCampaignAcceptedSerializer,
     PushCampaignDetailSerializer,
     PushCampaignListSerializer,
+    PushCampaignPreviewSerializer,
     PushCampaignSendSerializer,
 )
 from notifications.api.openapi import (
     ADMIN_NOTIFICATIONS_TAG,
+    PUSH_AUDIENCE_PREVIEW_EXAMPLE,
+    PUSH_CAMPAIGN_PREVIEW_REQUEST,
     PUSH_CAMPAIGN_SEND_REQUEST,
 )
 from notifications.models import Notification, PushCampaign
+from notifications.services.notification_filter import (
+    TARGET_TYPE_MAP,
+    count_eligible_users,
+    normalize_target_config,
+)
 from notifications.services.notification_sender import (
     BroadcastConfirmationRequiredError,
     DuplicateCampaignError,
@@ -107,6 +116,49 @@ class AdminPushCampaignSendView(APIView):
             PushCampaignAcceptedSerializer(campaign).data,
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+@extend_schema(
+    tags=[ADMIN_NOTIFICATIONS_TAG],
+    summary='Preview push notification audience',
+    description=(
+        'Verified admin only. Resolves the eligible customer account count for the supplied '
+        '`target` without creating a campaign, recipients, inbox rows, or FCM calls. '
+        'Broadcast previews return the count without requiring `confirm_broadcast`.'
+    ),
+    request=PushCampaignPreviewSerializer,
+    responses={
+        200: PushAudiencePreviewResponseSerializer,
+        400: OpenApiResponse(description='Invalid target, filter, or hierarchy configuration.'),
+        401: OpenApiResponse(description='Authentication required.'),
+        403: OpenApiResponse(description='Verified admin required.'),
+    },
+    examples=[
+        OpenApiExample(
+            'Preview filtered audience',
+            value=PUSH_CAMPAIGN_PREVIEW_REQUEST,
+            request_only=True,
+        ),
+        OpenApiExample(
+            'Preview response',
+            value=PUSH_AUDIENCE_PREVIEW_EXAMPLE,
+            response_only=True,
+        ),
+    ],
+)
+class AdminPushAudiencePreviewView(APIView):
+    permission_classes = [IsVerifiedAdmin]
+
+    def post(self, request):
+        serializer = PushCampaignPreviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target = serializer.validated_data['target']
+        normalized_target = normalize_target_config(target)
+        eligible_count = count_eligible_users(normalized_target)
+        target_type = TARGET_TYPE_MAP.get(normalized_target['type'])
+        if not target_type:
+            raise ValidationError({'target': ['Invalid target type.']})
+        return Response({'eligible_count': eligible_count, 'target_type': target_type})
 
 
 @extend_schema_view(

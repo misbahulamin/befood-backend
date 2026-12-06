@@ -28,6 +28,8 @@ GET /user_management/deliveryman/deliveries/today-board/?status=scheduled
 
 Default (no `status`) returns only `scheduled` stops — same as today’s production app.
 
+**Cooking eligibility (low-balance meal-stop):** To Deliver omits `scheduled` stops for customers with `meal_service_blocked_low_balance=true` (kitchen cooking parity). Wallet balances are never exposed on deliveryman payloads.
+
 ## Delivered tab
 
 ```http
@@ -35,6 +37,8 @@ GET /user_management/deliveryman/deliveries/today-board/?status=delivered
 ```
 
 Returns only `delivered` stops for the active meal window. Rows are not deleted on mark; they leave the pending board via status filter.
+
+**Delivered history permanence:** Completed (`delivered`) stops remain visible even if the customer later becomes meal-stop blocked (for example after post-charge meal-stop). Meal eligibility and delivery completion status are separate concerns.
 
 ### Legacy combined list
 
@@ -108,10 +112,11 @@ Do **not** remove `meal_name` or `status` — current mobile DTOs depend on them
 GET /user_management/deliveryman/deliveries/today-summary/
 ```
 
-Same zone / active meal / low-balance exclusion as the board.
+Same zone / active meal / status-aware meal-stop rule as the board: `pending` omits blocked scheduled stops; `delivered` still counts completed stops after meal-stop.
 
 - `total` / `delivered` / `pending` remain **stop counts** (`OrderDelivery` rows).
 - Additive box metrics: `regular_meal_quantity`, `guest_meal_quantity`, `total_meal_quantity`, `delivered_meal_quantity`, `pending_meal_quantity` (meal boxes; guest included in totals, not in package stop `count`).
+- Rider “মোট মিল” / summary KPI row (**মোট**, **ডেলিভারি হয়েছে**, **বাকি**) MUST bind `total_meal_quantity` / `delivered_meal_quantity` / `pending_meal_quantity`. Do **not** bind stop `total` / `delivered` / `pending` as meal totals, and never add `guest_meal_quantity` on top of `total_meal_quantity`.
 
 ```json
 {

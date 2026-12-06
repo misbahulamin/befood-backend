@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from django.contrib.auth.models import User
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.http import QueryDict
@@ -20,7 +22,17 @@ PUSH_FILTER_ALLOWLIST = frozenset(
         'has_active_subscription',
         'has_wallet',
         'service_area_public_id',
+        'zone_public_ids',
+        'location_public_ids',
+        'sub_location_public_ids',
     }
+)
+
+MAX_AREA_PUBLIC_IDS = 100
+DELIVERY_AREA_FILTER_KEYS = (
+    'zone_public_ids',
+    'location_public_ids',
+    'sub_location_public_ids',
 )
 
 TARGET_TYPE_MAP = {
@@ -128,6 +140,120 @@ def _filters_to_querydict(filters: dict) -> QueryDict:
     return qd
 
 
+def _parse_public_id_list(value, *, field: str, max_items: int = MAX_AREA_PUBLIC_IDS) -> list[str]:
+    if not isinstance(value, list):
+        raise ValidationError({field: ['Must be a list of UUID strings.']})
+    if not value:
+        raise ValidationError({field: ['Must contain at least one UUID string.']})
+    if len(value) > max_items:
+        raise ValidationError({field: [f'At most {max_items} values are allowed.']})
+
+    parsed: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValidationError({field: ['Each value must be a non-empty UUID string.']})
+        candidate = entry.strip()
+        try:
+            uuid.UUID(candidate)
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ValidationError({field: [f'Invalid UUID: {candidate!r}.']}) from exc
+        parsed.append(candidate)
+    return parsed
+
+
+def _validate_delivery_hierarchy(
+    zone_ids: list[str] | None,
+    location_ids: list[str] | None,
+    sub_location_ids: list[str] | None,
+) -> None:
+    from delivery_zones.models import DeliveryLocation, DeliverySubLocation
+
+    def _valid_ids(queryset) -> set[str]:
+        return {str(public_id) for public_id in queryset.values_list('public_id', flat=True)}
+
+    if zone_ids and location_ids:
+        valid = _valid_ids(
+            DeliveryLocation.objects.filter(
+                public_id__in=location_ids,
+                zone__public_id__in=zone_ids,
+            )
+        )
+        if any(location_id not in valid for location_id in location_ids):
+            raise ValidationError(
+                {'location_public_ids': ['Location does not belong to a selected zone.']}
+            )
+
+    if location_ids and sub_location_ids:
+        valid = _valid_ids(
+            DeliverySubLocation.objects.filter(
+                public_id__in=sub_location_ids,
+                location__public_id__in=location_ids,
+            )
+        )
+        if any(sub_id not in valid for sub_id in sub_location_ids):
+            raise ValidationError(
+                {'sub_location_public_ids': ['Sub-location does not belong to a selected location.']}
+            )
+
+    if zone_ids and sub_location_ids:
+        valid = _valid_ids(
+            DeliverySubLocation.objects.filter(
+                public_id__in=sub_location_ids,
+                location__zone__public_id__in=zone_ids,
+            )
+        )
+        if any(sub_id not in valid for sub_id in sub_location_ids):
+            raise ValidationError(
+                {'sub_location_public_ids': ['Sub-location does not belong to a selected zone.']}
+            )
+
+
+def _apply_delivery_area_filters(queryset: QuerySet[CustomerProfile], filters: dict) -> QuerySet[CustomerProfile]:
+    zone_ids = None
+    if 'zone_public_ids' in filters:
+        zone_ids = _parse_public_id_list(filters.pop('zone_public_ids'), field='zone_public_ids')
+
+    location_ids = None
+    if 'location_public_ids' in filters:
+        location_ids = _parse_public_id_list(
+            filters.pop('location_public_ids'), field='location_public_ids'
+        )
+
+    sub_location_ids = None
+    if 'sub_location_public_ids' in filters:
+        sub_location_ids = _parse_public_id_list(
+            filters.pop('sub_location_public_ids'), field='sub_location_public_ids'
+        )
+
+    if not (zone_ids or location_ids or sub_location_ids):
+        return queryset
+
+    _validate_delivery_hierarchy(zone_ids, location_ids, sub_location_ids)
+
+    if zone_ids:
+        queryset = queryset.filter(
+            Q(delivery_sub_location__location__zone__public_id__in=zone_ids)
+            | Q(
+                delivery_sub_location__isnull=True,
+                delivery_location__zone__public_id__in=zone_ids,
+            )
+        )
+
+    if location_ids:
+        queryset = queryset.filter(
+            Q(delivery_sub_location__location__public_id__in=location_ids)
+            | Q(
+                delivery_sub_location__isnull=True,
+                delivery_location__public_id__in=location_ids,
+            )
+        )
+
+    if sub_location_ids:
+        queryset = queryset.filter(delivery_sub_location__public_id__in=sub_location_ids)
+
+    return queryset
+
+
 def resolve_target_users(target: dict) -> QuerySet[User]:
     target_type = (target or {}).get('type', '').strip()
 
@@ -146,7 +272,7 @@ def resolve_target_users(target: dict) -> QuerySet[User]:
         return _customer_user_queryset().filter(pk__in=user_ids)
 
     if target_type == 'filter':
-        filters = target.get('filters') or {}
+        filters = dict(target.get('filters') or {})
         unknown = sorted(set(filters.keys()) - PUSH_FILTER_ALLOWLIST)
         if unknown:
             raise ValidationError(
@@ -157,6 +283,8 @@ def resolve_target_users(target: dict) -> QuerySet[User]:
         service_area_id = filters.pop('service_area_public_id', None)
         if service_area_id:
             queryset = _apply_service_area_filter(queryset, str(service_area_id))
+
+        queryset = _apply_delivery_area_filters(queryset, filters)
 
         remaining = _filters_to_querydict(filters)
         queryset = apply_customer_list_filters(queryset, remaining)

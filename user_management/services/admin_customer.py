@@ -417,10 +417,14 @@ def build_active_subscription_payload(
             format_fee_summary,
         )
 
+        meal = getattr(subscription, 'meal', None)
         fee_summary = format_fee_summary(
             calculate_subscription_delivery_fee(
                 subscription.meal_period_snapshot,
                 getattr(subscription, 'quantity', 1) or 1,
+                is_free_delivery=bool(
+                    meal and getattr(meal, 'is_free_delivery', False)
+                ),
             )
         )
     except Exception:

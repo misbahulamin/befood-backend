@@ -826,12 +826,131 @@ def _batch_subscribed_at(customer_ids: list[int]) -> dict[int, datetime]:
     return result
 
 
+# Allowlisted Low Balance Blocked / exclusion sort keys (never interpolate into SQL).
+KITCHEN_EXCLUSION_ORDERING_KEYS = frozenset(
+    {
+        'name',
+        'phone',
+        'package',
+        'balance',
+        'meal_block_days',
+        'total_meals',
+        'this_month',
+        'subscribed',
+    }
+)
+KITCHEN_EXCLUSION_DIRECTIONS = frozenset({'asc', 'desc'})
+
+
+def parse_kitchen_exclusion_sort(
+    ordering: str | None,
+    direction: str | None,
+) -> tuple[str | None, str | None]:
+    """
+    Validate optional ordering/direction query params.
+
+    Both omitted → (None, None) for default cohort order.
+    Either present alone, or any unknown value → ValueError (caller maps to HTTP 400).
+    """
+    has_ordering = ordering is not None and str(ordering).strip() != ''
+    has_direction = direction is not None and str(direction).strip() != ''
+    if not has_ordering and not has_direction:
+        return None, None
+    if not has_ordering or not has_direction:
+        raise ValueError('ordering and direction must both be provided together.')
+    ordering_key = str(ordering).strip()
+    direction_key = str(direction).strip().lower()
+    if ordering_key not in KITCHEN_EXCLUSION_ORDERING_KEYS:
+        raise ValueError(
+            'ordering must be one of: '
+            + ', '.join(sorted(KITCHEN_EXCLUSION_ORDERING_KEYS))
+            + '.'
+        )
+    if direction_key not in KITCHEN_EXCLUSION_DIRECTIONS:
+        raise ValueError('direction must be asc or desc.')
+    return ordering_key, direction_key
+
+
+def _exclusion_sort_value(row: dict[str, Any], ordering: str) -> Any:
+    """Extract a typed comparable value for an allowlisted sort key (None = missing)."""
+    if ordering == 'name':
+        raw = row.get('name')
+        return str(raw).casefold() if raw else None
+    if ordering == 'phone':
+        raw = row.get('phone')
+        return str(raw) if raw else None
+    if ordering == 'package':
+        raw = row.get('package_name')
+        return str(raw).casefold() if raw else None
+    if ordering == 'balance':
+        raw = row.get('wallet_balance')
+        if raw is None or raw == '':
+            return None
+        try:
+            return Decimal(str(raw))
+        except Exception:
+            return None
+    if ordering == 'meal_block_days':
+        return row.get('meal_block_days')
+    if ordering == 'total_meals':
+        return row.get('total_meals_delivered')
+    if ordering == 'this_month':
+        return row.get('meals_delivered_this_month')
+    if ordering == 'subscribed':
+        raw = row.get('subscribed_at')
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
+        except ValueError:
+            return None
+    raise ValueError(f'Unsupported ordering key: {ordering}')
+
+
+def sort_kitchen_exclusion_customers(
+    customers: list[dict[str, Any]],
+    *,
+    ordering: str | None = None,
+    direction: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Sort exclusion customer rows.
+
+    Default (no params): name casefold, then phone (existing behavior).
+    Allowlisted ordering: typed compares with nulls last in both directions.
+    """
+    if ordering is None or direction is None:
+        return sorted(
+            customers,
+            key=lambda row: (
+                str(row.get('name') or '').casefold(),
+                str(row.get('phone') or ''),
+            ),
+        )
+
+    reverse = direction == 'desc'
+    non_null: list[tuple[Any, int, dict[str, Any]]] = []
+    nulls: list[tuple[int, dict[str, Any]]] = []
+    for index, row in enumerate(customers):
+        value = _exclusion_sort_value(row, ordering)
+        if value is None:
+            nulls.append((index, row))
+        else:
+            non_null.append((value, index, row))
+
+    non_null.sort(key=lambda item: (item[0], item[1]), reverse=reverse)
+    nulls.sort(key=lambda item: item[0])
+    return [item[2] for item in non_null] + [item[1] for item in nulls]
+
+
 def build_kitchen_exclusion_details(
     service_date: date,
     meal_period: str,
     exclusion_type: str,
     *,
     package_public_id: UUID | str | None = None,
+    ordering: str | None = None,
+    direction: str | None = None,
 ) -> dict[str, Any]:
     """
     Per-customer exclusion list for kitchen drill-down.
@@ -839,6 +958,8 @@ def build_kitchen_exclusion_details(
     exclusion_type:
       - customer_meal_off: skipped and not low-balance blocked
       - low_balance: meal-stop blocked customers (any delivery status)
+
+    Optional ordering/direction must already be allowlisted (see parse_kitchen_exclusion_sort).
     """
     from orders.services.order_wallet_settings import get_order_wallet_settings
     from orders.services.wallet_balance_thresholds import spendable_balance
@@ -971,7 +1092,11 @@ def build_kitchen_exclusion_details(
                 }
             )
 
-    customers.sort(key=lambda row: (row['name'].casefold(), row['phone']))
+    customers = sort_kitchen_exclusion_customers(
+        customers,
+        ordering=ordering,
+        direction=direction,
+    )
     return {
         'service_date': service_date.isoformat(),
         'meal_period': meal_period,

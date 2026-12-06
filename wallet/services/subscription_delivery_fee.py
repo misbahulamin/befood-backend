@@ -18,6 +18,7 @@ FEE_RULE_SINGLE = 'single_period'
 FEE_RULE_BOTH_1_3 = 'both_q_1_3'
 FEE_RULE_BOTH_4_5 = 'both_q_4_5'
 FEE_RULE_BOTH_6_PLUS = 'both_q_6_plus'
+FEE_RULE_FREE_DELIVERY = 'free_delivery'
 
 SUPPORTED_PREFERENCES = frozenset({'lunch', 'dinner', 'both'})
 
@@ -39,9 +40,17 @@ def normalize_quantity(value) -> int:
     return qty
 
 
-def calculate_subscription_delivery_fee(meal_preference: str, quantity) -> dict:
+def calculate_subscription_delivery_fee(
+    meal_preference: str,
+    quantity,
+    *,
+    is_free_delivery: bool = False,
+) -> dict:
     """
     Canonical monthly delivery fee from preference + quantity.
+
+    When ``is_free_delivery`` is true, amount is 0.00 with fee_rule_code
+    ``free_delivery`` (live plan flag; no subscription snapshot).
 
     Tiers (non-overlapping; quantity 3 is top of first both tier):
       lunch | dinner → 200
@@ -56,6 +65,14 @@ def calculate_subscription_delivery_fee(meal_preference: str, quantity) -> dict:
             code='INVALID_MEAL_PREFERENCE',
         )
     qty = normalize_quantity(quantity)
+
+    if is_free_delivery:
+        return {
+            'meal_period': preference,
+            'quantity': qty,
+            'amount': Decimal('0.00'),
+            'fee_rule_code': FEE_RULE_FREE_DELIVERY,
+        }
 
     if preference in ('lunch', 'dinner'):
         amount = SINGLE_PERIOD_FEE

@@ -390,9 +390,11 @@ def mark_delivery_and_notify(
     logistics_source: str = 'system',
 ) -> OrderDelivery:
     """
-    Mark delivery then best-effort notify on a real transition to delivered.
+    Mark delivery then invoke the meal-delivered notify hook on a real transition.
 
-    Keeps money/status atomic inside mark_delivery; notification never rolls back.
+    Keeps money/status atomic inside mark_delivery. The notify helper is currently
+    a product-disabled no-op (no FCM / inbox); calling it keeps the choke point
+    discoverable and never rolls back delivery/charge.
     """
     before_status = (
         OrderDelivery.objects.filter(pk=delivery.pk).values_list('status', flat=True).first()

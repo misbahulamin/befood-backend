@@ -730,6 +730,67 @@ class DeliveryZoneAPITests(APITestCase):
         self.assertEqual(board.data['periods']['lunch']['total_count'], 0)
         self.assertEqual(board.data['periods']['lunch']['locations'], [])
 
+    def test_deliveryman_delivered_board_keeps_meal_stop_blocked_completed(self):
+        """Delivered history stays visible after customer becomes meal-stop blocked."""
+        self._auth_admin()
+        zone1 = create_zone(name='Zone 1', code='zone-1', priority=1)
+        loc1 = create_location(
+            name='Chawkbazar', zone_public_id=zone1.public_id, priority=1
+        )
+        assign_delivery_man(zone1, delivery_man_public_id=self.rider.public_id)
+
+        delivery = self._seed_delivery(self.customer, loc1, 'lunch')
+        delivery.status = OrderDelivery.DeliveryStatus.DELIVERED
+        delivery.marked_at = timezone.now()
+        delivery.delivered_at = timezone.now()
+        delivery.delivered_by_rider = self.rider
+        delivery.save()
+
+        blocked_user = User.objects.create_user(
+            username='dz_blocked_sched',
+            email='dz_blocked_sched@example.com',
+            password='StrongPassword123',
+            first_name='BlockedSched',
+            is_active=True,
+        )
+        blocked = CustomerProfile.objects.create(
+            user=blocked_user,
+            phone='1713000045',
+            is_email_verified=True,
+            meal_service_blocked_low_balance=True,
+        )
+        self._seed_delivery(blocked, loc1, 'lunch')
+
+        self.customer.meal_service_blocked_low_balance = True
+        self.customer.save(update_fields=['meal_service_blocked_low_balance'])
+
+        self._auth_rider()
+        with patch(
+            'delivery_zones.services.board.get_current_delivery_period',
+            return_value=(self.service_date, OrderDelivery.MealPeriod.LUNCH),
+        ):
+            delivered_board = self.client.get(
+                '/user_management/deliveryman/deliveries/today-board/',
+                {'status': 'delivered'},
+            )
+            scheduled_board = self.client.get(
+                '/user_management/deliveryman/deliveries/today-board/',
+                {'status': 'scheduled'},
+            )
+
+        self.assertEqual(delivered_board.status_code, status.HTTP_200_OK)
+        self.assertEqual(delivered_board.data['total_count'], 1)
+        delivered_ids = {
+            row['delivery_public_id']
+            for loc in delivered_board.data['periods']['lunch']['locations']
+            for sub in loc['sub_locations']
+            for row in sub['customers']
+        }
+        self.assertEqual(delivered_ids, {str(delivery.public_id)})
+
+        self.assertEqual(scheduled_board.status_code, status.HTTP_200_OK)
+        self.assertEqual(scheduled_board.data['total_count'], 0)
+
     def test_deliveryman_mark_delivery_zone_scoped_and_idempotent(self):
         self._auth_admin()
         zone1 = create_zone(name='Zone 1', code='zone-1', priority=1)
@@ -1285,6 +1346,131 @@ class DeliverymanTodayOpsTests(APITestCase):
         )
         self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_today_summary_keeps_delivered_after_meal_stop_blocks_pending(self):
+        """Delivered KPI keeps completed stops; pending still omits meal-stop peers."""
+        zone1 = create_zone(name='Zone 1', code='ops-mealstop-z1', priority=1)
+        loc1 = create_location(
+            name='Chawkbazar', zone_public_id=zone1.public_id, priority=1
+        )
+        assign_delivery_man(zone1, delivery_man_public_id=self.rider.public_id)
+
+        delivered = self._seed(self.customer, loc1, 'lunch', plan=self.plan)
+        delivered.status = OrderDelivery.DeliveryStatus.DELIVERED
+        delivered.marked_at = timezone.now()
+        delivered.delivered_at = timezone.now()
+        delivered.delivered_by_rider = self.rider
+        delivered.save()
+
+        peer_user = User.objects.create_user(
+            username='ops_mealstop_peer',
+            email='ops_mealstop_peer@example.com',
+            password='StrongPassword123',
+            is_active=True,
+        )
+        peer = CustomerProfile.objects.create(
+            user=peer_user,
+            phone='1714000031',
+            is_email_verified=True,
+            meal_service_blocked_low_balance=True,
+        )
+        self._seed(peer, loc1, 'lunch', plan=self.plan)
+
+        self.customer.meal_service_blocked_low_balance = True
+        self.customer.save(update_fields=['meal_service_blocked_low_balance'])
+
+        self._auth_rider()
+        with patch(
+            'delivery_zones.services.today_summary.get_current_delivery_period',
+            return_value=(self.service_date, OrderDelivery.MealPeriod.LUNCH),
+        ):
+            summary = self.client.get(
+                '/user_management/deliveryman/deliveries/today-summary/',
+            )
+
+        self.assertEqual(summary.status_code, status.HTTP_200_OK)
+        self.assertEqual(summary.data['delivered'], 1)
+        self.assertEqual(summary.data['pending'], 0)
+        self.assertEqual(summary.data['total'], 1)
+
+    def test_mark_delivered_then_meal_stop_keeps_delivered_history(self):
+        """User scenario: mark → post-charge meal-stop → delivered board/summary stay."""
+        zone1 = create_zone(name='Zone 1', code='ops-postcharge-z1', priority=1)
+        loc1 = create_location(
+            name='Chawkbazar', zone_public_id=zone1.public_id, priority=1
+        )
+        assign_delivery_man(zone1, delivery_man_public_id=self.rider.public_id)
+        delivery = self._seed(self.customer, loc1, 'lunch', plan=self.plan)
+
+        blocked_peer_user = User.objects.create_user(
+            username='ops_postcharge_peer',
+            email='ops_postcharge_peer@example.com',
+            password='StrongPassword123',
+            is_active=True,
+        )
+        blocked_peer = CustomerProfile.objects.create(
+            user=blocked_peer_user,
+            phone='1714000032',
+            is_email_verified=True,
+            meal_service_blocked_low_balance=True,
+        )
+        self._seed(blocked_peer, loc1, 'lunch', plan=self.plan)
+
+        self._auth_rider()
+        with patch(
+            'orders.services.order_delivery.charge_delivered_meal',
+            return_value=None,
+        ), patch(
+            'notifications.services.meal_delivery_notifications.notify_meal_delivered',
+            return_value=None,
+        ):
+            mark = self.client.post(
+                f'/user_management/deliveryman/deliveries/{delivery.public_id}/mark/',
+                {'status': 'delivered'},
+                format='json',
+            )
+        self.assertEqual(mark.status_code, status.HTTP_200_OK)
+
+        # Simulate post-charge meal-stop evaluation flipping the flag.
+        self.customer.meal_service_blocked_low_balance = True
+        self.customer.save(update_fields=['meal_service_blocked_low_balance'])
+
+        with patch(
+            'delivery_zones.services.board.get_current_delivery_period',
+            return_value=(self.service_date, OrderDelivery.MealPeriod.LUNCH),
+        ), patch(
+            'delivery_zones.services.today_summary.get_current_delivery_period',
+            return_value=(self.service_date, OrderDelivery.MealPeriod.LUNCH),
+        ):
+            delivered_board = self.client.get(
+                '/user_management/deliveryman/deliveries/today-board/',
+                {'status': 'delivered'},
+            )
+            scheduled_board = self.client.get(
+                '/user_management/deliveryman/deliveries/today-board/',
+                {'status': 'scheduled'},
+            )
+            summary = self.client.get(
+                '/user_management/deliveryman/deliveries/today-summary/',
+            )
+
+        self.assertEqual(delivered_board.status_code, status.HTTP_200_OK)
+        self.assertEqual(delivered_board.data['total_count'], 1)
+        delivered_ids = {
+            row['delivery_public_id']
+            for loc in delivered_board.data['periods']['lunch']['locations']
+            for sub in loc['sub_locations']
+            for row in sub['customers']
+        }
+        self.assertEqual(delivered_ids, {str(delivery.public_id)})
+
+        self.assertEqual(scheduled_board.status_code, status.HTTP_200_OK)
+        self.assertEqual(scheduled_board.data['total_count'], 0)
+
+        self.assertEqual(summary.status_code, status.HTTP_200_OK)
+        self.assertEqual(summary.data['delivered'], 1)
+        self.assertEqual(summary.data['pending'], 0)
+        self.assertEqual(summary.data['total'], 1)
+
     def test_include_delivered_legacy_still_works(self):
         zone1 = create_zone(name='Zone 1', code='ops-legacy-z1', priority=1)
         loc1 = create_location(
@@ -1412,6 +1598,58 @@ class DeliverymanTodayOpsTests(APITestCase):
         self.assertEqual(summary.data['pending_meal_quantity'], 6)
         self.assertEqual(summary.data['delivered_meal_quantity'], 0)
         self.assertEqual(summary.data['packages'][0]['count'], 1)
+
+    def test_today_summary_guest_meal_box_totals_for_dinner(self):
+        zone1 = create_zone(name='Zone 1', code='ops-guest-dinner-z1', priority=1)
+        loc1 = create_location(
+            name='Chawkbazar', zone_public_id=zone1.public_id, priority=1
+        )
+        assign_delivery_man(zone1, delivery_man_public_id=self.rider.public_id)
+        delivery = self._seed(self.customer, loc1, 'dinner', plan=self.plan)
+
+        GuestMealOrder.objects.create(
+            customer=self.customer,
+            subscription=delivery.subscription,
+            delivery=delivery,
+            service_date=self.service_date,
+            meal_period='dinner',
+            quantity=3,
+            base_meal_price=Decimal('60.00'),
+            box_price=Decimal('10.00'),
+            unit_price=Decimal('70.00'),
+            total_amount=Decimal('210.00'),
+            status=GuestMealOrder.Status.SCHEDULED,
+        )
+        GuestMealOrder.objects.create(
+            customer=self.customer,
+            subscription=delivery.subscription,
+            delivery=delivery,
+            service_date=self.service_date,
+            meal_period='dinner',
+            quantity=4,
+            base_meal_price=Decimal('60.00'),
+            box_price=Decimal('10.00'),
+            unit_price=Decimal('70.00'),
+            total_amount=Decimal('280.00'),
+            status=GuestMealOrder.Status.CANCELLED,
+        )
+
+        self._auth_rider()
+        with patch(
+            'delivery_zones.services.today_summary.get_current_delivery_period',
+            return_value=(self.service_date, OrderDelivery.MealPeriod.DINNER),
+        ):
+            summary = self.client.get(
+                '/user_management/deliveryman/deliveries/today-summary/',
+            )
+        self.assertEqual(summary.status_code, status.HTTP_200_OK)
+        self.assertEqual(summary.data['active_meal_period'], 'dinner')
+        self.assertEqual(summary.data['total'], 1)
+        self.assertEqual(summary.data['regular_meal_quantity'], 1)
+        self.assertEqual(summary.data['guest_meal_quantity'], 3)
+        self.assertEqual(summary.data['total_meal_quantity'], 4)
+        self.assertEqual(summary.data['pending_meal_quantity'], 4)
+        self.assertEqual(summary.data['delivered_meal_quantity'], 0)
 
     def test_board_guest_quantity_isolation_and_zero_guest(self):
         zone1 = create_zone(name='Zone 1', code='ops-guest-iso-z1', priority=1)

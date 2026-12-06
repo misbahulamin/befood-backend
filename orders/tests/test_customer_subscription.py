@@ -187,6 +187,8 @@ class CustomerSubscriptionAPITestCase(APITestCase):
         self.assertNotIn('Inactive Plan', names)
         self.assertNotIn('Daily Box', names)
         self.assertTrue(all(row['is_subscribable'] for row in response.data))
+        self.assertTrue(all('is_free_delivery' in row for row in response.data))
+        self.assertTrue(all(row['is_free_delivery'] is False for row in response.data))
 
     def test_subscribe_success_no_order_no_wallet_debit(self):
         wallet = get_or_create_wallet(self.customer_profile)
@@ -514,23 +516,26 @@ class CustomerSubscriptionAPITestCase(APITestCase):
                 'description': 'Ongoing premium',
                 'is_active': True,
                 'is_subscribable': True,
+                'is_free_delivery': True,
                 'meal_thumbnail': make_test_image('premium-plan.jpg'),
             },
             format='multipart',
         )
         self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
         self.assertTrue(created.data['is_subscribable'])
+        self.assertTrue(created.data['is_free_delivery'])
         public_id = created.data['public_id']
         patched = self.client.patch(
             reverse(
                 'web_subscription_plans:admin-subscription-plan-detail',
                 kwargs={'public_id': public_id},
             ),
-            {'meal_name': 'Premium Plus'},
+            {'meal_name': 'Premium Plus', 'is_free_delivery': False},
             format='json',
         )
         self.assertEqual(patched.status_code, status.HTTP_200_OK)
         self.assertEqual(patched.data['meal_name'], 'Premium Plus')
+        self.assertFalse(patched.data['is_free_delivery'])
 
     def test_rolling_slots_idempotent_unpublished_month_and_month_end(self):
         def published(_meal_id, year, month):

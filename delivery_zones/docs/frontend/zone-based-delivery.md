@@ -192,7 +192,7 @@ Optional query params for list filtering:
 
 Foreign `zone_public_id` is ignored—board is always the rider’s assigned zone. No zone → empty periods + message.
 
-**Cooking eligibility (low-balance meal-stop):** Customers with `meal_service_blocked_low_balance=true` are omitted. Customers without an active sub-location are also omitted.
+**Cooking eligibility (low-balance meal-stop):** `scheduled` / To Deliver rows for customers with `meal_service_blocked_low_balance=true` are omitted. Completed `delivered` history rows stay visible after meal-stop (including post-charge). Customers without an active sub-location are also omitted.
 
 **Example response shape (nested sub-locations)**
 

@@ -33,6 +33,7 @@ class MealListSerializer(serializers.ModelSerializer):
             'meal_period',
             'meal_period_display',
             'is_active',
+            'is_free_delivery',
             'created_at',
             'updated_at',
         )

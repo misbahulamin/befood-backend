@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from orders.models import CustomerSubscription, Order, OrderDelivery, SubscriptionCancellation
 from orders.api.subscription_serializers import CLIENT_CANCEL_REASON_CHOICES
-from user_management.models import CustomerAddress, CustomerProfile, SocialIdentity
+from user_management.models import CustomerAddress, CustomerAdminNote, CustomerProfile, SocialIdentity
 from user_management.services.admin_customer import (
     build_active_order_payload,
     build_active_subscription_payload,
@@ -553,3 +553,28 @@ class AdminCustomerAnalyticsSerializer(serializers.Serializer):
     blocked_low_balance = AdminCustomerAnalyticsBlockedSerializer()
     wallet_recharge = AdminCustomerAnalyticsWalletRechargeSerializer()
     matrix = AdminCustomerAnalyticsMatrixSerializer()
+
+
+class CustomerAdminNoteSerializer(serializers.ModelSerializer):
+    created_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CustomerAdminNote
+        fields = (
+            'public_id',
+            'body',
+            'created_by',
+            'created_at',
+        )
+        read_only_fields = fields
+
+    def get_created_by(self, obj):
+        user = obj.created_by
+        if user is None:
+            return 'Former admin'
+        full = f'{user.first_name} {user.last_name}'.strip()
+        return full or user.email or 'Former admin'
+
+
+class CustomerAdminNoteCreateSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)

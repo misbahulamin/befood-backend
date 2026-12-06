@@ -133,6 +133,34 @@ class CustomerProfile(PublicIdMixin, TimeStampedModel):
         return self.user.email or self.phone or str(self.user_id)
 
 
+class CustomerAdminNote(PublicIdMixin, models.Model):
+    """Append-only admin CRM note on a customer profile."""
+
+    customer = models.ForeignKey(
+        CustomerProfile,
+        on_delete=models.CASCADE,
+        related_name='admin_notes',
+    )
+    body = models.TextField()
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='customer_admin_notes',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['customer', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f'CustomerAdminNote #{self.pk} customer={self.customer_id}'
+
+
 class SocialIdentity(TimeStampedModel):
     """Provider identity binding for customer social login."""
 

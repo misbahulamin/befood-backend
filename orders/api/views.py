@@ -19,6 +19,7 @@ from orders.services.meal_demand import (
     build_kitchen_requirement,
     demand_to_dict,
     get_demand,
+    parse_kitchen_exclusion_sort,
     resolve_default_kitchen_slot,
 )
 from orders.services.meal_off import (
@@ -1375,7 +1376,8 @@ class KitchenTodayExclusionDetailsView(APIView):
             'Returns customers excluded from cooking for the slot. '
             'exclusion_type=customer_meal_off (skipped, not low-balance blocked) or '
             'exclusion_type=low_balance (meal-stop blocked). Same default slot resolution '
-            'as today-meal-requirement.'
+            'as today-meal-requirement. Optional allowlisted ordering + direction reorder '
+            'the customers array (typed compares; omit both for default name/phone order).'
         ),
         parameters=[
             OpenApiParameter(name='service_date', type=str, description='YYYY-MM-DD override'),
@@ -1390,6 +1392,19 @@ class KitchenTodayExclusionDetailsView(APIView):
                 name='package_public_id',
                 type=str,
                 description='Optional meal package UUID filter',
+            ),
+            OpenApiParameter(
+                name='ordering',
+                type=str,
+                description=(
+                    'Optional sort key (requires direction): name | phone | package | '
+                    'balance | meal_block_days | total_meals | this_month | subscribed'
+                ),
+            ),
+            OpenApiParameter(
+                name='direction',
+                type=str,
+                description='Optional sort direction (requires ordering): asc | desc',
             ),
         ],
         responses={
@@ -1406,6 +1421,13 @@ class KitchenTodayExclusionDetailsView(APIView):
                 {'detail': 'exclusion_type must be customer_meal_off or low_balance.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            ordering, direction = parse_kitchen_exclusion_sort(
+                request.query_params.get('ordering'),
+                request.query_params.get('direction'),
+            )
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         error, service_date, meal_period, package_public_id, _settings_obj = (
             _resolve_kitchen_today_slot(request)
         )
@@ -1416,6 +1438,8 @@ class KitchenTodayExclusionDetailsView(APIView):
             meal_period,
             exclusion_type,
             package_public_id=package_public_id,
+            ordering=ordering,
+            direction=direction,
         )
         return Response(KitchenTodayExclusionDetailsSerializer(payload).data)
 
