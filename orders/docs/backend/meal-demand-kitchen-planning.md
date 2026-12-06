@@ -190,6 +190,12 @@ When `service_date` and `meal_period` are omitted, the server uses the default k
 
 **Query:** required `exclusion_type` (`customer_meal_off` | `low_balance`); optional `service_date`, `meal_period`, `package_public_id` (same slot resolution as kitchen today requirement).
 
+**Optional sort (both required together):**
+- `ordering`: allowlisted key — `name` | `phone` | `package` | `balance` | `meal_block_days` | `total_meals` | `this_month` | `subscribed`
+- `direction`: `asc` | `desc`
+
+Omit both to keep the default cohort order (name casefold, then phone). Unknown `ordering`/`direction` or supplying only one of the pair returns HTTP 400. Sort uses typed compares (decimal balance, integers, datetime `subscribed`, text for name/phone/package) with nulls last; raw client values are never interpolated into SQL.
+
 Returns the exclusion cohort for that slot (and package when scoped). Customer Meal Off rows keep reason/period/date fields. Low Balance Blocked rows include additive decision metrics for triage.
 
 **Low-balance customer row fields** (`exclusion_type=low_balance`):

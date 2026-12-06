@@ -34,6 +34,22 @@ PUSH_CAMPAIGN_SEND_REQUEST = {
     'target': {'type': 'all', 'confirm_broadcast': True},
 }
 
+PUSH_CAMPAIGN_PREVIEW_REQUEST = {
+    'target': {
+        'type': 'filter',
+        'filters': {
+            'is_active': True,
+            'zone_public_ids': ['0c4d2f1a-2b3c-4d5e-8f90-1234567890ab'],
+            'location_public_ids': ['1d5e3a2b-3c4d-5e6f-9012-234567890abc'],
+        },
+    },
+}
+
+PUSH_AUDIENCE_PREVIEW_EXAMPLE = {
+    'eligible_count': 248,
+    'target_type': 'filtered_users',
+}
+
 PUSH_CAMPAIGN_ACCEPTED_EXAMPLE = {
     'public_id': '550e8400-e29b-41d4-a716-446655440000',
     'status': 'processing',

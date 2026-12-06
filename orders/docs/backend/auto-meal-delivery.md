@@ -2,7 +2,7 @@
 
 ## Quick summary
 
-Twice a day, production cron marks **eligible** `OrderDelivery` slots as `delivered` using the **same** domain path as the admin **Delivered** button (`mark_delivery` → wallet charge → Onahar). A best-effort FCM notify runs after a real transition to `delivered` (manual admin mark and cron share `mark_delivery_and_notify`).
+Twice a day, production cron marks **eligible** `OrderDelivery` slots as `delivered` using the **same** domain path as the admin **Delivered** button (`mark_delivery` → wallet charge → Onahar). Admin mark, deliveryman mark, and cron share `mark_delivery_and_notify`, which still calls `notify_meal_delivered` after a real transition to `delivered`. That helper is currently a **product-disabled no-op** (no customer FCM push and no `meal_delivered` inbox row).
 
 | Job | Business time (`Asia/Dhaka`) | Crontab (UTC) | Command |
 |-----|------------------------------|---------------|---------|
@@ -30,7 +30,7 @@ Deploy (`.github/workflows/deploy.yml`) syncs the server with `git fetch` + `git
 | Low-balance meal-stop exclude | `orders.services.meal_demand.low_balance_blocked_q` / `delivery_customer_is_meal_service_blocked` |
 | Business “today” / TZ | `orders.services.meal_off.meal_off_business_now` / `MealOffSettings` |
 | Batch runner | `orders.services.auto_meal_delivery.run_auto_delivery` |
-| Push | `notifications.services.meal_delivery_notifications.notify_meal_delivered` |
+| Push / inbox (disabled) | `notifications.services.meal_delivery_notifications.notify_meal_delivered` — documented no-op; no FCM / no customer inbox |
 
 Deliveryman field mark (`POST .../deliveryman/deliveries/{public_id}/mark/`) uses the **same** completion path and the **same** low-balance exclusion. Admin mark-delivered is the intentional override that may still complete a blocked customer’s slot.
 
@@ -153,7 +153,7 @@ Expose `marked_at` / note / “system vs admin” badge on subscription detail s
 |------|--------|
 | Insufficient wallet / frozen / missing slot price | Slot stays `scheduled`; failure counted; other slots continue |
 | Overlapping cron | Lock busy → exit without double work (`mark_delivery` also idempotent) |
-| FCM down / no tokens | Delivery + charge keep; notify logged and skipped |
+| Meal-delivered notify disabled | Delivery + charge keep; `notify_meal_delivered` no-ops (no FCM / inbox) |
 | Feature flag off | No mutations |
 
 ## How to verify (automated)

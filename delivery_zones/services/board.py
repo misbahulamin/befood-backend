@@ -116,9 +116,11 @@ def zone_scoped_deliveries(
     """
     Zone-scoped live deliveries for a service date.
 
-    By default omits customers with meal_service_blocked_low_balance (same rule
-    as kitchen cooking eligibility / auto-delivery), so rider boards do not list
-    meal-on customers who will not be cooked for.
+    By default omits *scheduled* rows for customers with
+    meal_service_blocked_low_balance (same cooking-eligibility rule as kitchen /
+    auto-delivery). Completed ``delivered`` rows stay visible so Delivered
+    History is not erased after post-charge meal-stop. Pass
+    ``include_low_balance_blocked=True`` to bypass the exclude entirely.
     """
     qs = (
         OrderDelivery.objects.select_related(
@@ -165,7 +167,11 @@ def zone_scoped_deliveries(
     if statuses:
         qs = qs.filter(status__in=statuses)
     if not include_low_balance_blocked:
-        qs = qs.exclude(low_balance_blocked_q())
+        # Status-aware: hide blocked pending/To Deliver only; keep delivered history.
+        qs = qs.exclude(
+            low_balance_blocked_q()
+            & Q(status=OrderDelivery.DeliveryStatus.SCHEDULED)
+        )
     return qs
 
 

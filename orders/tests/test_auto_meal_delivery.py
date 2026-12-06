@@ -12,6 +12,7 @@ from PIL import Image
 from rest_framework.authtoken.models import Token
 
 from meals.models import MealCategory
+from notifications.models import Notification
 from orders.models import OrderDelivery, OrderWalletSettings
 from orders.services.auto_meal_delivery import (
     eligible_delivery_queryset,
@@ -166,15 +167,11 @@ class AutoMealDeliveryTests(TestCase):
         _order, delivery = self._order_lunch(self.customer_profile)
         balance_before = self.wallet.balance
 
-        with patch(
-            'notifications.services.meal_delivery_notifications.send_to_tokens',
-            return_value=[],
-        ):
-            result = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
+        result = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
 
         delivery.refresh_from_db()
         self.wallet.refresh_from_db()
@@ -202,15 +199,11 @@ class AutoMealDeliveryTests(TestCase):
                 note='drain for test',
             )
 
-        with patch(
-            'notifications.services.meal_delivery_notifications.send_to_tokens',
-            return_value=[],
-        ):
-            result = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
+        result = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
 
         delivery_a.refresh_from_db()
         delivery_b.refresh_from_db()
@@ -244,15 +237,11 @@ class AutoMealDeliveryTests(TestCase):
     def test_lunch_job_ignores_dinner(self):
         _order, lunch, dinner = self._order_both(self.customer_profile)
 
-        with patch(
-            'notifications.services.meal_delivery_notifications.send_to_tokens',
-            return_value=[],
-        ):
-            result = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
+        result = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
 
         lunch.refresh_from_db()
         dinner.refresh_from_db()
@@ -262,20 +251,16 @@ class AutoMealDeliveryTests(TestCase):
 
     def test_idempotent_second_run(self):
         _order, delivery = self._order_lunch(self.customer_profile)
-        with patch(
-            'notifications.services.meal_delivery_notifications.send_to_tokens',
-            return_value=[],
-        ):
-            first = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
-            second = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
+        first = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
+        second = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
 
         self.assertEqual(first.delivered, 1)
         self.assertEqual(second.candidate_count, 0)
@@ -292,24 +277,20 @@ class AutoMealDeliveryTests(TestCase):
         _order, delivery = self._order_lunch(self.customer_profile)
         balance_before = self.wallet.balance
 
-        with patch(
-            'notifications.services.meal_delivery_notifications.send_to_tokens',
-            return_value=[],
-        ):
-            mark_delivery_and_notify(
-                delivery,
-                OrderDelivery.DeliveryStatus.DELIVERED,
-                marked_by=self.admin_user,
-            )
-            self.wallet.refresh_from_db()
-            after_manual = self.wallet.balance
-            self.assertEqual(after_manual, balance_before - self.slot_price)
+        mark_delivery_and_notify(
+            delivery,
+            OrderDelivery.DeliveryStatus.DELIVERED,
+            marked_by=self.admin_user,
+        )
+        self.wallet.refresh_from_db()
+        after_manual = self.wallet.balance
+        self.assertEqual(after_manual, balance_before - self.slot_price)
 
-            result = run_auto_delivery(
-                service_date=self.service_date,
-                meal_period=OrderDelivery.MealPeriod.LUNCH,
-                acquire_lock=False,
-            )
+        result = run_auto_delivery(
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            acquire_lock=False,
+        )
 
         self.wallet.refresh_from_db()
         delivery.refresh_from_db()
@@ -322,8 +303,9 @@ class AutoMealDeliveryTests(TestCase):
             self.slot_price,
         )
 
-    @patch('notifications.services.meal_delivery_notifications.send_to_tokens')
+    @patch('notifications.services.fcm_service.send_to_tokens')
     def test_notify_on_deliver_not_on_skip(self, mock_send):
+        """Meal-delivered customer FCM is disabled; skip still must not notify."""
         mock_send.return_value = []
         DeviceToken.objects.create(
             user=self.customer_user,
@@ -334,14 +316,13 @@ class AutoMealDeliveryTests(TestCase):
         _order, delivery = self._order_lunch(self.customer_profile)
 
         mark_delivery_and_notify(delivery, 'delivered', marked_by=self.admin_user)
-        self.assertEqual(mock_send.call_count, 1)
-        _tokens, title, body, data = mock_send.call_args[0]
-        self.assertEqual(title, 'Meal delivered')
-        self.assertEqual(data['type'], 'meal_delivered')
-        self.assertEqual(data['screen'], 'my_meal')
-        self.assertEqual(data['entity_type'], 'delivery')
-        self.assertEqual(data['entity_id'], str(delivery.public_id))
-        self.assertEqual(data['delivery_public_id'], str(delivery.public_id))
+        mock_send.assert_not_called()
+        self.assertFalse(
+            Notification.objects.filter(
+                user=self.customer_user,
+                notification_type='meal_delivered',
+            ).exists()
+        )
 
         _order2, delivery2 = self._order_lunch(self.customer_profile_b)
         ensure_priced_delivery_slot(
@@ -354,9 +335,8 @@ class AutoMealDeliveryTests(TestCase):
         mark_delivery_and_notify(delivery2, 'skipped', marked_by=self.admin_user)
         mock_send.assert_not_called()
 
-    @patch('notifications.services.meal_delivery_notifications.send_to_tokens')
-    def test_notify_failure_keeps_delivered(self, mock_send):
-        mock_send.side_effect = RuntimeError('FCM down')
+    def test_delivered_commits_with_notify_disabled(self):
+        """Delivered status + wallet charge commit even though customer notify is off."""
         DeviceToken.objects.create(
             user=self.customer_user,
             token='fcm-auto-fail-token',
@@ -372,6 +352,12 @@ class AutoMealDeliveryTests(TestCase):
         self.assertEqual(updated.status, OrderDelivery.DeliveryStatus.DELIVERED)
         self.assertEqual(updated.payment_status, OrderDelivery.PaymentStatus.CHARGED)
         self.assertEqual(self.wallet.balance, balance_before - self.slot_price)
+        self.assertFalse(
+            Notification.objects.filter(
+                user=self.customer_user,
+                notification_type='meal_delivered',
+            ).exists()
+        )
 
     def test_management_command_dry_run(self):
         self._order_lunch(self.customer_profile)

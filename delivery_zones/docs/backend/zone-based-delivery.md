@@ -110,9 +110,9 @@ Board payload nests `locations[].sub_locations[].customers[]`, ordered by locati
 
 ### Deliveryman today summary
 
-`build_deliveryman_today_summary` uses the same zone + meal-off period + low-balance exclusion as the board. Stop-based `total` / `delivered` / `pending` plus dynamic `packages[]` from subscription/order meal snapshots. Mounted at `GET /user_management/deliveryman/deliveries/today-summary/`.
+`build_deliveryman_today_summary` uses the same zone + meal-off period + status-aware meal-stop exclusion as the board. Stop-based `total` / `delivered` / `pending` plus dynamic `packages[]` from subscription/order meal snapshots. Mounted at `GET /user_management/deliveryman/deliveries/today-summary/`.
 
-**Low-balance meal-stop parity with kitchen:** `zone_scoped_deliveries` excludes customers with `meal_service_blocked_low_balance=true`.
+**Low-balance meal-stop parity with kitchen (scheduled only):** `zone_scoped_deliveries` excludes rows that match `low_balance_blocked_q()` **and** `status=scheduled`. Delivered rows remain for Delivered History / summary delivered KPIs even when `meal_service_blocked_low_balance=true` after completion.
 
 ### Deliveryman mark ↔ auto-delivery parity
 

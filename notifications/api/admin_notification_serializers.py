@@ -83,6 +83,15 @@ class PushCampaignSendSerializer(serializers.Serializer):
         return attrs
 
 
+class PushCampaignPreviewSerializer(serializers.Serializer):
+    target = PushCampaignTargetSerializer()
+
+
+class PushAudiencePreviewResponseSerializer(serializers.Serializer):
+    eligible_count = serializers.IntegerField()
+    target_type = serializers.CharField()
+
+
 class PushCampaignAcceptedSerializer(serializers.ModelSerializer):
     created_by_email = serializers.EmailField(source='created_by.email', read_only=True)
 

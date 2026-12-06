@@ -19,6 +19,8 @@ from user_management.api.admin_customer_serializers import (
     AdminCustomerSubscriptionHistorySerializer,
     AdminCustomerWalletOverviewSerializer,
     AdminCustomerWalletTransactionSerializer,
+    CustomerAdminNoteCreateSerializer,
+    CustomerAdminNoteSerializer,
 )
 from user_management.api.delivery_serializers import (
     CustomerDeliveryPlaceSerializer,
@@ -28,7 +30,7 @@ from user_management.api.delivery_serializers import (
 )
 from user_management.api.delivery_views import _map_place_error, _map_pref_error
 from user_management.api.permissions import IsVerifiedAdmin
-from user_management.models import CustomerDeliveryPlace
+from user_management.models import CustomerAdminNote, CustomerDeliveryPlace
 from user_management.services.admin_customer import (
     MEAL_QUERY_ALLOWLIST,
     apply_customer_list_filters,
@@ -628,6 +630,37 @@ class AdminCustomerViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vie
             raise
         return Response(
             CustomerDeliveryPlaceSerializer(place).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(
+        tags=['Admin Customers'],
+        summary='List or append admin CRM notes for a customer',
+        responses={
+            200: CustomerAdminNoteSerializer(many=True),
+            201: CustomerAdminNoteSerializer,
+        },
+    )
+    @action(detail=True, methods=['get', 'post'], url_path='notes')
+    def notes(self, request, public_id=None):
+        customer = self.get_object()
+        if request.method.lower() == 'get':
+            queryset = CustomerAdminNote.objects.filter(
+                customer=customer,
+            ).select_related('created_by')
+            page = self.paginate_queryset(queryset)
+            serializer = CustomerAdminNoteSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = CustomerAdminNoteCreateSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        note = CustomerAdminNote.objects.create(
+            customer=customer,
+            body=serializer.validated_data['body'],
+            created_by=request.user,
+        )
+        return Response(
+            CustomerAdminNoteSerializer(note).data,
             status=status.HTTP_201_CREATED,
         )
 

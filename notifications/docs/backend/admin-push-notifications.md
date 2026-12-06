@@ -11,20 +11,78 @@ Admin campaigns also create **customer inbox** rows (Flutter app / `app.befood.c
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/api/v1/web/notifications/send/` | Verified admin | Create campaign, return 202 |
+| POST | `/api/v1/web/notifications/preview/` | Verified admin | Resolve eligible audience count (side-effect free) |
 | GET | `/api/v1/web/notifications/` | Verified admin | Paginated campaign history |
 | GET | `/api/v1/web/notifications/{public_id}/` | Verified admin | Campaign detail + recipients |
 
 ## Permissions
 
-| Actor | Send | List | Detail |
-|-------|------|------|--------|
-| Unauthenticated | 401 | 401 | 401 |
-| Customer | 403 | 403 | 403 |
-| Verified admin | 202 | 200 | 200 |
+| Actor | Preview | Send | List | Detail |
+|-------|---------|------|------|--------|
+| Unauthenticated | 401 | 401 | 401 | 401 |
+| Customer | 403 | 403 | 403 | 403 |
+| Verified admin | 200 | 202 | 200 | 200 |
 
 Permission class: `IsVerifiedAdmin` (`user_management/api/permissions.py`).
 
-## Key models
+## Filtered targeting by delivery area
+
+For `target.type = "filter"`, admins may combine existing account filters with operational delivery-area filters:
+
+- `zone_public_ids`: list of 1–100 `DeliveryZone.public_id` UUID strings
+- `location_public_ids`: list of 1–100 `DeliveryLocation.public_id` UUID strings
+- `sub_location_public_ids`: list of 1–100 `DeliverySubLocation.public_id` UUID strings
+
+Values within each list are OR-ed; different area levels and existing filters are AND-ed. For example, the following selects active customers with a wallet in either selected location, provided that each location belongs to the selected zone:
+
+```json
+{
+  "target": {
+    "type": "filter",
+    "filters": {
+      "is_active": true,
+      "has_wallet": true,
+      "zone_public_ids": ["0c4d2f1a-2b3c-4d5e-8f90-1234567890ab"],
+      "location_public_ids": [
+        "1d5e3a2b-3c4d-5e6f-9012-234567890abc",
+        "2e6f4b3c-4d5e-6f70-a123-34567890abcd"
+      ]
+    }
+  }
+}
+```
+
+The delivery sub-location is authoritative for its derived location and zone. Customers without a sub-location use their mirrored `delivery_location` for location and zone matching. When multiple hierarchy levels are provided, every location must belong to a selected zone and every sub-location must belong to a selected location (and selected zone, if supplied); invalid hierarchy or UUID lists return `400 Bad Request` scoped to the offending filter key. GPS `service_area_public_id` remains a separate existing filter.
+
+## Audience preview
+
+`POST /api/v1/web/notifications/preview/` accepts the same `target` object as send and returns the eligible customer account count, not the number of active device tokens. The count is computed through the same resolver as send, so it matches `total_targets` for an identical target. Preview is side-effect free: it creates no campaign, recipients, or inbox rows and makes no FCM calls. Broadcast preview does not require `confirm_broadcast`.
+
+Request:
+
+```json
+{
+  "target": {
+    "type": "filter",
+    "filters": {
+      "zone_public_ids": ["0c4d2f1a-2b3c-4d5e-8f90-1234567890ab"]
+    }
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "eligible_count": 248,
+  "target_type": "filtered_users"
+}
+```
+
+Loading and delivery-time conditions (push preference and device availability) do not affect `eligible_count`; delivery skip/failure behavior remains unchanged.
+
+## Key models |
 
 | Model | Purpose |
 |-------|---------|
@@ -184,7 +242,7 @@ Allowlisted keys only (string values):
 ## Verification (automated)
 
 ```bash
-python manage.py test notifications.tests.test_admin_push_notifications notifications.tests.test_notification_inbox notifications.tests.test_device_token --keepdb
+python manage.py test notifications.tests.test_admin_push_notifications notifications.tests.test_admin_push_area_filters notifications.tests.test_notification_inbox notifications.tests.test_device_token --keepdb
 python manage.py spectacular --file schema.yaml
 ```
 

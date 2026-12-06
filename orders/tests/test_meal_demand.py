@@ -34,10 +34,13 @@ from orders.models import (
 from orders.services.meal_demand import (
     CONFIRMATION_CONFIRMED,
     CONFIRMATION_ESTIMATED,
+    KITCHEN_EXCLUSION_ORDERING_KEYS,
     confirmation_status,
     get_demand,
     get_ingredient_requirements,
+    parse_kitchen_exclusion_sort,
     resolve_default_kitchen_slot,
+    sort_kitchen_exclusion_customers,
     upsert_demand_snapshots_for_slot,
 )
 from user_management.models import AdminProfile, CustomerProfile
@@ -59,6 +62,63 @@ class MealDemandHelperTests(SimpleTestCase):
             lunch_off_time=time(0, 0),
             dinner_off_time=time(16, 0),
         )
+
+    def test_parse_kitchen_exclusion_sort_allowlist_and_defaults(self):
+        self.assertEqual(parse_kitchen_exclusion_sort(None, None), (None, None))
+        self.assertEqual(parse_kitchen_exclusion_sort('', None), (None, None))
+        self.assertEqual(
+            parse_kitchen_exclusion_sort('balance', 'desc'),
+            ('balance', 'desc'),
+        )
+        with self.assertRaises(ValueError):
+            parse_kitchen_exclusion_sort('balance', None)
+        with self.assertRaises(ValueError):
+            parse_kitchen_exclusion_sort('wallet_balance', 'asc')
+        with self.assertRaises(ValueError):
+            parse_kitchen_exclusion_sort('balance', 'up')
+        self.assertEqual(
+            KITCHEN_EXCLUSION_ORDERING_KEYS,
+            {
+                'name',
+                'phone',
+                'package',
+                'balance',
+                'meal_block_days',
+                'total_meals',
+                'this_month',
+                'subscribed',
+            },
+        )
+
+    def test_sort_kitchen_exclusion_customers_typed_balance_and_nulls(self):
+        rows = [
+            {'name': 'B', 'phone': '2', 'wallet_balance': '100.00', 'subscribed_at': None},
+            {'name': 'A', 'phone': '1', 'wallet_balance': '9.00', 'subscribed_at': '2026-01-02T00:00:00+06:00'},
+            {'name': 'C', 'phone': '3', 'wallet_balance': None, 'subscribed_at': '2026-01-01T00:00:00+06:00'},
+        ]
+        by_balance_asc = sort_kitchen_exclusion_customers(
+            rows, ordering='balance', direction='asc'
+        )
+        self.assertEqual(
+            [row['wallet_balance'] for row in by_balance_asc],
+            ['9.00', '100.00', None],
+        )
+        by_balance_desc = sort_kitchen_exclusion_customers(
+            rows, ordering='balance', direction='desc'
+        )
+        self.assertEqual(
+            [row['wallet_balance'] for row in by_balance_desc],
+            ['100.00', '9.00', None],
+        )
+        by_subscribed_desc = sort_kitchen_exclusion_customers(
+            rows, ordering='subscribed', direction='desc'
+        )
+        self.assertEqual(
+            [row['name'] for row in by_subscribed_desc],
+            ['A', 'C', 'B'],
+        )
+        default_order = sort_kitchen_exclusion_customers(rows)
+        self.assertEqual([row['name'] for row in default_order], ['A', 'B', 'C'])
 
     def test_confirmation_estimated_before_dinner_deadline(self):
         now = datetime(2026, 8, 5, 15, 59, tzinfo=ZoneInfo('Asia/Dhaka'))
@@ -593,6 +653,52 @@ class MealDemandServiceTestCase(TestCase):
         self.assertIsNotNone(row['meal_service_blocked_at'])
         self.assertIsNotNone(row['balance_shortfall'])
 
+    def test_build_kitchen_exclusion_details_balance_sort_numeric(self):
+        from orders.services.meal_demand import build_kitchen_exclusion_details
+
+        low = self._make_customer('sort_bal_low')
+        low.user.first_name = 'Nine'
+        low.user.last_name = 'Taka'
+        low.user.save(update_fields=['first_name', 'last_name'])
+        low.meal_service_blocked_low_balance = True
+        low.save(update_fields=['meal_service_blocked_low_balance'])
+        credit_wallet(get_or_create_wallet(low), Decimal('9.00'))
+        self._create_order_with_dinner(low, self.premium, skipped=False)
+
+        high = self._make_customer('sort_bal_high')
+        high.user.first_name = 'Hundred'
+        high.user.last_name = 'Taka'
+        high.user.save(update_fields=['first_name', 'last_name'])
+        high.meal_service_blocked_low_balance = True
+        high.save(update_fields=['meal_service_blocked_low_balance'])
+        credit_wallet(get_or_create_wallet(high), Decimal('100.00'))
+        self._create_order_with_dinner(high, self.premium, skipped=False)
+
+        asc = build_kitchen_exclusion_details(
+            self.service_date,
+            'dinner',
+            'low_balance',
+            ordering='balance',
+            direction='asc',
+        )
+        balances = [
+            row['wallet_balance']
+            for row in asc['customers']
+            if row['name'] in {'Nine Taka', 'Hundred Taka'}
+        ]
+        self.assertEqual(balances, ['9.00', '100.00'])
+
+        default = build_kitchen_exclusion_details(
+            self.service_date,
+            'dinner',
+            'low_balance',
+        )
+        default_names = [row['name'] for row in default['customers']]
+        self.assertLess(
+            default_names.index('Hundred Taka'),
+            default_names.index('Nine Taka'),
+        )
+
 
 @override_settings(MEDIA_ROOT='test_media', EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class MealDemandAPITestCase(APITestCase):
@@ -667,6 +773,7 @@ class MealDemandAPITestCase(APITestCase):
         self.stats_url = reverse('orders:meal-statistics')
         self.kitchen_url = reverse('orders:kitchen-today-meal-requirement')
         self.order_details_url = reverse('orders:kitchen-today-order-details')
+        self.exclusion_url = reverse('orders:kitchen-today-exclusion-details')
         self.history_url = reverse('orders:meal-history')
 
         self.customer_user.first_name = 'Towaha'
@@ -787,6 +894,36 @@ class MealDemandAPITestCase(APITestCase):
             {'service_date': '08-05-2026', 'meal_period': 'lunch'},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_exclusion_details_invalid_ordering_returns_400(self):
+        self._auth(self.admin_token)
+        response = self.client.get(
+            self.exclusion_url,
+            {
+                'service_date': '2026-08-05',
+                'meal_period': 'dinner',
+                'exclusion_type': 'low_balance',
+                'ordering': 'wallet_balance; DROP TABLE',
+                'direction': 'asc',
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('ordering', str(response.data.get('detail', '')).lower())
+
+    def test_exclusion_details_valid_sort_params_ok(self):
+        self._auth(self.admin_token)
+        response = self.client.get(
+            self.exclusion_url,
+            {
+                'service_date': '2026-08-05',
+                'meal_period': 'dinner',
+                'exclusion_type': 'customer_meal_off',
+                'ordering': 'name',
+                'direction': 'asc',
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('customers', response.data)
 
     def test_kitchen_customer_denied(self):
         self._auth(self.customer_token)
