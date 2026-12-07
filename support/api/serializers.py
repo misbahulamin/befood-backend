@@ -124,5 +124,42 @@ class AdminReplySerializer(serializers.Serializer):
         return attrs
 
 
+class AdminStartConversationSerializer(serializers.Serializer):
+    """Start (or resume) the single conversation for a customer.
+
+    ``message`` / ``body`` are optional. When either key is present and
+    non-null, it uses the same non-empty normalization as ``AdminReplySerializer``.
+    """
+
+    customer_public_id = serializers.UUIDField()
+    message = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    body = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    def validate(self, attrs):
+        initial = self.initial_data if isinstance(self.initial_data, dict) else {}
+        message_provided = 'message' in initial and initial.get('message') is not None
+        body_provided = 'body' in initial and initial.get('body') is not None
+        if not message_provided and not body_provided:
+            attrs['message'] = None
+            return attrs
+
+        raw_message = attrs.get('message') if message_provided else None
+        raw_body = attrs.get('body') if body_provided else None
+        text = raw_message or raw_body or ''
+        if not isinstance(text, str):
+            raise serializers.ValidationError({'message': ['This field is required.']})
+        text = text.strip()
+        if not text:
+            raise serializers.ValidationError({'message': ['This field is required.']})
+        attrs['message'] = text
+        return attrs
+
+
+class AdminStartConversationResponseSerializer(serializers.Serializer):
+    conversation = AdminConversationDetailSerializer()
+    message = SupportMessageSerializer(allow_null=True)
+    created = serializers.BooleanField()
+
+
 class AdminStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=SupportConversation.Status.choices)

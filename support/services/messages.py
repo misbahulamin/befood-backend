@@ -6,6 +6,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from support.models import SupportConversation, SupportMessage
+from support.services.conversations import reopen_if_terminal
 from support.services.realtime import (
     broadcast_admin_inbox,
     broadcast_to_conversation,
@@ -56,6 +57,12 @@ def post_message(
 ) -> SupportMessage:
     text = _normalize_body(body)
     now = timezone.now()
+
+    if sender_type in (
+        SupportMessage.SenderType.CUSTOMER,
+        SupportMessage.SenderType.ADMIN,
+    ):
+        reopen_if_terminal(conversation)
 
     if sender_type == SupportMessage.SenderType.CUSTOMER:
         is_read_by_customer = True

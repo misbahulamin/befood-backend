@@ -15,6 +15,7 @@ Each customer has **one permanent Support Conversation** (inbox).
 
 - Customer sends text messages from the mobile app.
 - Admin replies from the web Support Inbox.
+- Admin can also **start** the thread first (welcome, order follow-up) with `POST .../conversations/start/`. The customer still has exactly one conversation.
 - Messages are saved forever (no delete API).
 - **REST** loads history (and works as fallback send).
 - **WebSocket** delivers messages, typing, and online status instantly (no page refresh).
@@ -61,7 +62,8 @@ HTTPS/WSS only in production. Do not log the full token.
 | 2 | `GET` | `/api/v1/web/support/conversations/{public_id}/` | Open chat + history; clears admin unread |
 | 3 | `POST` | `/api/v1/web/support/conversations/{public_id}/reply/` | REST reply fallback |
 | 4 | `PATCH` | `/api/v1/web/support/conversations/{public_id}/status/` | Set `open` / `closed` / `archived` |
-| 5 | `WS` | `/ws/support/{conversation_public_id}/` | Live chat for selected thread |
+| 5 | `POST` | `/api/v1/web/support/conversations/start/` | Start or resume the customer's single thread (optional first message) |
+| 6 | `WS` | `/ws/support/{conversation_public_id}/` | Live chat for selected thread |
 
 ---
 
@@ -206,7 +208,7 @@ Send `presence.ping` every ~30s while the chat screen is open (keeps Redis TTL w
 
 ### 4.4 FCM (offline customer)
 
-When admin replies and the customer is **not** on the WebSocket:
+When an admin message is saved — a reply **or** the first message on `POST .../conversations/start/` — and the customer is **not** on that conversation's WebSocket:
 
 | Key | Example |
 |-----|---------|
@@ -236,6 +238,16 @@ Open Support Inbox page
   → Send: WS message.send (or POST .../reply/ fallback)
   → On inbox WS conversation.updated: move thread to top of cached list
   → Optional: PATCH .../status/ { "status": "closed" }
+
+Message a customer from the customer list or detail (two-way start)
+  → POST /api/v1/web/support/conversations/start/
+       { "customer_public_id": "<customer public_id>", "message": "optional" }
+  → Open the returned conversation.public_id in the chat pane
+  → Connect per-conversation WS
+  → If a message was included, conversation.updated already moves the thread to the top
+  → If the response has message=null (empty thread), the list hides it until the first send
+       (default list excludes last_message_at = null). Keep the returned public_id and
+       send with the existing reply or WS path — do not create a second thread.
 ```
 
 ### 5.1 UI layout (suggested)
@@ -318,7 +330,70 @@ Opening detail **clears admin unread** for that thread.
 
 Allowed: `open`, `closed`, `archived`.
 
-### 5.6 Admin WebSockets
+A later admin start, admin message, or customer reply sets a `closed` or `archived` thread back to `open`. The UI should treat the returned `status` as the source of truth and not keep a stale "closed" chip.
+
+### 5.6 `POST /api/v1/web/support/conversations/start/`
+
+**Permission:** verified admin (`IsVerifiedAdmin`).
+
+**Why:** message a customer before they write first (welcome, order follow-up). One conversation per customer — this call creates it or reuses it.
+
+**Body**
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `customer_public_id` | yes | `CustomerProfile.public_id` from the admin customer list/detail |
+| `message` | no | Admin's first text. `body` is an alias. Omit both to open an empty thread. Whitespace-only is `400`. |
+
+```json
+{ "customer_public_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "message": "Welcome to BeFood" }
+```
+
+**Success `201`** — a new conversation was created (with or without a message):
+
+```json
+{
+  "created": true,
+  "message": {
+    "public_id": "…",
+    "sender_type": "admin",
+    "body": "Welcome to BeFood",
+    "is_read_by_customer": false,
+    "is_read_by_admin": true,
+    "created_at": "2026-09-04T08:00:00+06:00"
+  },
+  "conversation": {
+    "public_id": "…",
+    "status": "open",
+    "last_message": "Welcome to BeFood",
+    "last_message_sender": "admin",
+    "customer_unread_count": 1,
+    "customer_public_id": "…"
+  }
+}
+```
+
+**Success `200`** — the customer already had a conversation. `created` is `false`. `message` is the new admin message, or `null` when the body was omitted. The `conversation.public_id` is the existing thread. If that thread was `closed` or `archived`, `status` is `open`.
+
+**Errors**
+
+| HTTP | When |
+|------|------|
+| `400` | `message` / `body` present but empty or whitespace |
+| `401` | Missing or invalid token |
+| `403` | Authenticated, not a verified admin |
+| `404` | No customer for `customer_public_id` (nothing is created) |
+
+**Client rules**
+
+1. Put a **Message customer** action on the admin customer list and detail. Call start with that row's `public_id`.
+2. On success, open `conversation.public_id` in the chat pane and connect `/ws/support/{public_id}/`.
+3. A start **with** a message broadcasts `message.receive` to the customer and `conversation.updated` (`last_message_sender=admin`) to the admin inbox. Refresh or move that row to the top.
+4. A start **without** a message does not appear in the default list (empty threads stay hidden). Open it from the response `public_id`. The next send uses the existing reply/WS path.
+5. Do not insert a second local thread for the same customer. Reuse `conversation.public_id`.
+6. An offline customer gets the same FCM/inbox alert as an admin reply (`type=support_reply`, `screen=support_inbox`). A push failure does not undo the saved message.
+
+### 5.7 Admin WebSockets
 
 **Inbox-wide (always on while Support Inbox page is open):**
 
@@ -384,7 +459,7 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 | `401` | Missing/invalid token | Re-login |
 | `403` | Wrong role | Hide feature |
 | `400` / `422` | Validation (empty message, bad filter) | Show field error |
-| `404` | Unknown conversation (admin) | Refresh list |
+| `404` | Unknown conversation or unknown customer on start | Refresh list / re-check the customer |
 | WS `4401` | Auth failed | Re-login, reconnect |
 | WS `4403` | Forbidden conversation | Reload inbox public_id |
 | WS `4404` | Conversation missing | Call GET inbox again |
@@ -410,6 +485,7 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 - [ ] Live WS for open thread  
 - [ ] Status patch  
 - [ ] Left list move-to-top on `conversation.updated`  
+- [ ] Message customer → `POST .../conversations/start/` → open returned `public_id` (no duplicate thread)  
 
 ---
 

@@ -1,6 +1,7 @@
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
@@ -8,6 +9,8 @@ from support.api.serializers import (
     AdminConversationDetailSerializer,
     AdminConversationListSerializer,
     AdminReplySerializer,
+    AdminStartConversationResponseSerializer,
+    AdminStartConversationSerializer,
     AdminStatusSerializer,
     SupportMessageSerializer,
 )
@@ -15,6 +18,9 @@ from support.models import SupportMessage
 from support.services.conversations import (
     apply_admin_conversation_filters,
     admin_conversations_queryset,
+    get_customer_by_public_id,
+    get_or_create_conversation,
+    reopen_if_terminal,
     update_conversation_status,
 )
 from support.services.messages import EmptyMessageError, mark_read_by_admin, post_message
@@ -145,6 +151,61 @@ class AdminSupportConversationViewSet(
                 },
             }
         )
+
+    @extend_schema(
+        summary='Start or resume a customer support conversation',
+        description=(
+            'Verified admins start the single support thread for a customer '
+            'selected by customer_public_id. Reuses an existing conversation. '
+            'An optional non-empty message is stored as an admin message through '
+            'the shared message pipeline. Closed or archived threads are reopened. '
+            '201 when a new conversation is created; 200 when an existing one is reused.'
+        ),
+        request=AdminStartConversationSerializer,
+        responses={
+            201: AdminStartConversationResponseSerializer,
+            200: AdminStartConversationResponseSerializer,
+        },
+        tags=['Admin Support'],
+    )
+    @action(detail=False, methods=['post'], url_path='start')
+    def start(self, request):
+        serializer = AdminStartConversationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        customer = get_customer_by_public_id(serializer.validated_data['customer_public_id'])
+        if customer is None:
+            raise NotFound('Customer not found.')
+
+        conversation, created = get_or_create_conversation(customer)
+        conversation = reopen_if_terminal(conversation)
+
+        message = None
+        text = serializer.validated_data.get('message')
+        if text:
+            try:
+                message = post_message(
+                    conversation=conversation,
+                    sender_type=SupportMessage.SenderType.ADMIN,
+                    sender_user=request.user,
+                    body=text,
+                )
+            except EmptyMessageError as exc:
+                return Response({'message': [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+            schedule_offline_notifications(message)
+
+        conversation = (
+            admin_conversations_queryset().filter(pk=conversation.pk).first() or conversation
+        )
+        payload = {
+            'conversation': AdminConversationDetailSerializer(
+                conversation,
+                context={'request': request},
+            ).data,
+            'message': SupportMessageSerializer(message).data if message is not None else None,
+            'created': created,
+        }
+        http_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(payload, status=http_status)
 
     @extend_schema(
         summary='Admin reply to conversation',

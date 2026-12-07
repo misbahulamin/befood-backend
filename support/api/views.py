@@ -35,7 +35,7 @@ class CustomerInboxView(APIView):
         tags=['Support'],
     )
     def get(self, request):
-        conversation = get_or_create_conversation(request.user.customer_profile)
+        conversation, _created = get_or_create_conversation(request.user.customer_profile)
         mark_read_by_customer(conversation)
         messages_qs = SupportMessage.objects.filter(conversation=conversation).order_by(
             'created_at', 'id'
@@ -68,7 +68,7 @@ class CustomerMessageCreateView(APIView):
     def post(self, request):
         serializer = SupportMessageCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        conversation = get_or_create_conversation(request.user.customer_profile)
+        conversation, _created = get_or_create_conversation(request.user.customer_profile)
         try:
             message = post_message(
                 conversation=conversation,
