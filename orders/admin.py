@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (
+    AutoMealSkipRun,
     Cart,
     CartItem,
     ChurnFollowUp,
@@ -8,6 +9,7 @@ from .models import (
     DeliveryActivityLog,
     DeliveryManDailySummary,
     GuestMealOrder,
+    LongMealBlockCancelRun,
     MealDemandSnapshot,
     MealOffSettings,
     Order,
@@ -284,9 +286,66 @@ class OrderWalletSettingsAdmin(admin.ModelAdmin):
         'guest_meal_monthly_limit',
         'test_meal_box_price',
         'test_meal_lifetime_quota',
+        'max_meal_block_days',
         'updated_at',
     )
     readonly_fields = ('updated_at',)
+
+
+@admin.register(LongMealBlockCancelRun)
+class LongMealBlockCancelRunAdmin(admin.ModelAdmin):
+    list_display = (
+        'target_date',
+        'status',
+        'cancelled_count',
+        'due_count',
+        'manual_review_count',
+        'email_state',
+        'started_at',
+        'finished_at',
+    )
+    list_filter = ('status', 'email_state')
+    readonly_fields = (
+        'target_date',
+        'status',
+        'cancelled_count',
+        'due_count',
+        'manual_review_count',
+        'email_state',
+        'error_text',
+        'started_at',
+        'finished_at',
+        'updated_at',
+    )
+    ordering = ('-target_date',)
+
+
+@admin.register(AutoMealSkipRun)
+class AutoMealSkipRunAdmin(admin.ModelAdmin):
+    list_display = (
+        'service_date',
+        'meal_period',
+        'status',
+        'checked_count',
+        'skipped_count',
+        'error_count',
+        'started_at',
+        'finished_at',
+    )
+    list_filter = ('status', 'meal_period')
+    readonly_fields = (
+        'service_date',
+        'meal_period',
+        'status',
+        'checked_count',
+        'skipped_count',
+        'error_count',
+        'error_text',
+        'started_at',
+        'finished_at',
+        'updated_at',
+    )
+    ordering = ('-service_date', 'meal_period')
 
 
 @admin.register(GuestMealOrder)

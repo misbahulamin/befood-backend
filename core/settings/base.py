@@ -5,8 +5,10 @@ from decouple import Csv, config
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-befood-development-key')
 DEBUG = True
-CSRF_COOKIE_SECURE = True
-SESSION_COOKIE_SECURE = True
+# False for local/DEBUG HTTP so Chrome can store cookies on http://localhost.
+# Production overrides these to True in prod.py.
+CSRF_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = False
 ALLOWED_HOSTS = ["api.befood.com.bd",'localhost', '127.0.0.1']
 
 INSTALLED_APPS = [
@@ -45,6 +47,7 @@ INSTALLED_APPS = [
     'sliders',
     'assets',
     'faqs',
+    'policies',
     'delivery_schedules',
     'blogs',
     'onahar',
@@ -91,6 +94,8 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'user_management.authentication.AuthSessionAuthentication',
         'rest_framework.authentication.TokenAuthentication',
+        # Last: cookie auth for Chrome / Browsable API; token header wins when both present.
+        'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
 }
@@ -292,6 +297,13 @@ MEAL_DELIVERY_WALLET_CHARGE_ENABLED = config(
 # Cron/management auto mark-delivered for scheduled lunch/dinner slots.
 AUTO_MEAL_DELIVERY_ENABLED = config(
     'AUTO_MEAL_DELIVERY_ENABLED',
+    default=True,
+    cast=bool,
+)
+
+# Cron/management system-skip for still-scheduled low-balance blocked meals.
+AUTO_MEAL_SKIP_ENABLED = config(
+    'AUTO_MEAL_SKIP_ENABLED',
     default=True,
     cast=bool,
 )

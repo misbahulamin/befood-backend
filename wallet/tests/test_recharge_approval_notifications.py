@@ -11,6 +11,7 @@ from wallet.models import WalletTransaction
 from wallet.services.funding import (
     FundingRequestConflictError,
     approve_recharge,
+    reject_recharge,
     request_recharge,
 )
 from wallet.services.ledger import credit_wallet, get_or_create_wallet
@@ -102,9 +103,14 @@ class RechargeApprovalNotificationTests(TestCase):
 
         self.assertEqual(send_push.call_count, 1)
         _tokens, title, body, data = send_push.call_args[0]
-        self.assertEqual(title, 'Wallet recharge approved')
-        self.assertIn('৳1000.00', body)
-        self.assertIn('৳1500.00', body)
+        self.assertEqual(title, 'Wallet Credited Successfully')
+        self.assertIn(
+            'BDT 1000.00 has been credited to your BeFood account. '
+            'Available Balance: BDT 1500.00.',
+            body,
+        )
+        self.assertIn('জমা হয়েছে', body)
+        self.assertIn('উপলব্ধ ব্যালেন্স: BDT 1500.00', body)
         self.assertEqual(data['type'], 'wallet_recharge_approved')
         self.assertEqual(data['entity_type'], 'wallet_transaction')
         self.assertEqual(data['entity_id'], str(txn.public_id))
@@ -207,16 +213,16 @@ class RechargeApprovalNotificationTests(TestCase):
         self.assertEqual(len(invoice_mails), 0)
 
     def test_invoice_context_fields(self):
-        txn = self._pending_recharge(amount='250.50', trx='NOTIFY-TX-5')
+        txn = self._pending_recharge(amount='550.50', trx='NOTIFY-TX-5')
         with self.captureOnCommitCallbacks(execute=True):
             approve_recharge(txn, reviewed_by=self.admin)
         txn.refresh_from_db()
 
         ctx = build_invoice_context(txn)
         self.assertEqual(ctx['invoice_number'], txn.invoice_number)
-        self.assertEqual(ctx['amount'], '250.50')
+        self.assertEqual(ctx['amount'], '550.50')
         self.assertEqual(ctx['previous_balance'], '500.00')
-        self.assertEqual(ctx['updated_balance'], '750.50')
+        self.assertEqual(ctx['updated_balance'], '1050.50')
         self.assertEqual(ctx['payment_method'], 'bkash')
         self.assertEqual(ctx['payment_reference'], 'NOTIFY-TX-5')
         self.assertEqual(ctx['customer_name'], 'Rahim Khan')
@@ -229,3 +235,32 @@ class RechargeApprovalNotificationTests(TestCase):
         ensure_invoice_for_recharge(txn, previous_balance=Decimal('500.00'))
         txn.refresh_from_db()
         self.assertEqual(txn.invoice_number, ctx['invoice_number'])
+
+    def test_reject_and_pending_skip_credit_notify(self):
+        DeviceToken.objects.create(
+            user=self.user,
+            token='recharge-device-skip',
+            platform=DeviceToken.Platform.ANDROID,
+            is_active=True,
+        )
+        pending = self._pending_recharge(trx='NOTIFY-TX-SKIP-PENDING')
+        rejected = self._pending_recharge(trx='NOTIFY-TX-SKIP-REJECT')
+
+        with mock.patch(
+            'wallet.services.funding_customer_notifications.send_to_tokens'
+        ) as send_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                reject_recharge(
+                    rejected,
+                    reviewed_by=self.admin,
+                    reason='invalid trx',
+                )
+            # Pending request never resolved — no credit notify scheduled.
+            pending.refresh_from_db()
+            rejected.refresh_from_db()
+
+        send_push.assert_not_called()
+        self.assertEqual(pending.status, WalletTransaction.Status.PENDING)
+        self.assertEqual(rejected.status, WalletTransaction.Status.FAILED)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.balance, Decimal('500.00'))

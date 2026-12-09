@@ -138,9 +138,12 @@ class CustomerSubscriptionViewSet(
     )
     @action(detail=False, methods=['post'], url_path='quote')
     def quote(self, request):
-        serializer = SubscriptionQuoteSerializer(data=request.data)
+        serializer = SubscriptionQuoteSerializer(
+            data=request.data, context={'request': request}
+        )
         serializer.is_valid(raise_exception=True)
         summary = serializer.validated_data['fee_summary']
+        estimate = serializer.validated_data.get('fee_estimate') or {}
         return Response(
             {
                 'plan_public_id': str(serializer.validated_data['plan_public_id']),
@@ -148,6 +151,10 @@ class CustomerSubscriptionViewSet(
                 'quantity': summary['quantity'],
                 'monthly_delivery_fee': summary['monthly_delivery_fee'],
                 'fee_rule_code': summary['fee_rule_code'],
+                'delivery_fee_method': summary.get('delivery_fee_method'),
+                'subscriber_count': summary.get('subscriber_count'),
+                'available_methods': estimate.get('available_methods', []),
+                'billing_time_notice': estimate.get('billing_time_notice'),
                 'used_legacy_fallback': serializer.validated_data['used_fallback'],
             }
         )

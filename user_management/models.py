@@ -134,7 +134,7 @@ class CustomerProfile(PublicIdMixin, TimeStampedModel):
 
 
 class CustomerAdminNote(PublicIdMixin, models.Model):
-    """Append-only admin CRM note on a customer profile."""
+    """Admin CRM note on a customer profile (editable with revision history)."""
 
     customer = models.ForeignKey(
         CustomerProfile,
@@ -150,6 +150,14 @@ class CustomerAdminNote(PublicIdMixin, models.Model):
         related_name='customer_admin_notes',
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='customer_admin_notes_updated',
+    )
+    updated_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ['-created_at', '-id']
@@ -159,6 +167,34 @@ class CustomerAdminNote(PublicIdMixin, models.Model):
 
     def __str__(self):
         return f'CustomerAdminNote #{self.pk} customer={self.customer_id}'
+
+
+class CustomerAdminNoteRevision(models.Model):
+    """Prior body snapshot when a CustomerAdminNote is edited."""
+
+    note = models.ForeignKey(
+        CustomerAdminNote,
+        on_delete=models.CASCADE,
+        related_name='revisions',
+    )
+    body = models.TextField()
+    edited_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='customer_admin_note_revisions',
+    )
+    edited_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-edited_at', '-id']
+        indexes = [
+            models.Index(fields=['note', '-edited_at']),
+        ]
+
+    def __str__(self):
+        return f'CustomerAdminNoteRevision #{self.pk} note={self.note_id}'
 
 
 class SocialIdentity(TimeStampedModel):

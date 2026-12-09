@@ -1,6 +1,11 @@
 from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 
+from wallet.api.withdrawal_views import (
+    WalletWithdrawalMethodsView,
+    WalletWithdrawPreviewView,
+)
+
 from .views import (
     WalletDetailView,
     WalletRechargeView,
@@ -16,12 +21,24 @@ router.register('transactions', WalletTransactionViewSet, basename='wallet-trans
 # Frontend POSTs may omit trailing slash; APPEND_SLASH cannot safely redirect POST.
 recharge = WalletRechargeView.as_view()
 withdraw = WalletWithdrawView.as_view()
+withdraw_preview = WalletWithdrawPreviewView.as_view()
 
 urlpatterns = [
     path('', WalletDetailView.as_view(), name='wallet-detail'),
     path('recharge/', recharge, name='wallet-recharge'),
     path('withdraw/', withdraw, name='wallet-withdraw'),
+    path('withdraw/preview/', withdraw_preview, name='wallet-withdraw-preview'),
+    path(
+        'withdrawal-methods/',
+        WalletWithdrawalMethodsView.as_view(),
+        name='wallet-withdrawal-methods',
+    ),
     re_path(r'^recharge$', recharge, name='wallet-recharge-noslash'),
     re_path(r'^withdraw$', withdraw, name='wallet-withdraw-noslash'),
+    re_path(
+        r'^withdraw/preview$',
+        withdraw_preview,
+        name='wallet-withdraw-preview-noslash',
+    ),
     path('', include(router.urls)),
 ]

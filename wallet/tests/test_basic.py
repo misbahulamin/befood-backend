@@ -10,6 +10,7 @@ from user_management.models import CustomerProfile
 from orders.models import OrderWalletSettings
 from wallet.models import Wallet, WalletTransaction
 from wallet.services.funding import request_recharge, request_withdraw
+from wallet.tests.withdraw_helpers import request_test_withdraw
 from wallet.services.ledger import (
     InsufficientFundsError,
     InvalidAmountError,
@@ -24,6 +25,12 @@ def _set_meal_stop_threshold(amount: Decimal) -> None:
     settings_obj = OrderWalletSettings.load()
     settings_obj.meal_stop_threshold = amount
     settings_obj.save(update_fields=['meal_stop_threshold', 'updated_at'])
+
+
+def _set_minimum_recharge_amount(amount: Decimal) -> None:
+    settings_obj = OrderWalletSettings.load()
+    settings_obj.minimum_recharge_amount = amount
+    settings_obj.save(update_fields=['minimum_recharge_amount', 'updated_at'])
 
 
 def _ensure_active_subscription(profile) -> None:
@@ -162,6 +169,7 @@ class WalletAPITests(APITestCase):
         self.txn_list_url = reverse('wallet:wallet-transaction-list')
         # Keep legacy full-balance withdraw cases; meal-stop covered separately.
         _set_meal_stop_threshold(Decimal('0.00'))
+        _set_minimum_recharge_amount(Decimal('0.00'))
 
     def test_get_wallet_creates_zero_balance(self):
         _set_meal_stop_threshold(Decimal('200.00'))
@@ -194,7 +202,14 @@ class WalletAPITests(APITestCase):
         credit_wallet(get_or_create_wallet(self.profile), Decimal('420.00'))
         response = self.client.post(
             self.withdraw_url,
-            {'amount': '400.00'},
+            {
+                'amount': '400.00',
+                'method': 'bkash',
+                'payout_account': {
+                    'account_number': '01712345678',
+                    'confirm_account_number': '01712345678',
+                },
+            },
             format='json',
         )
         self.assertEqual(response.status_code, 400)
@@ -240,15 +255,34 @@ class WalletAPITests(APITestCase):
         credit_wallet(get_or_create_wallet(self.profile), Decimal('500.00'))
         response = self.client.post(
             self.withdraw_url,
-            {'amount': '500.00'},
+            {
+                'amount': '500.00',
+                'method': 'bkash',
+                'payout_account': {
+                    'account_number': '01712345678',
+                    'confirm_account_number': '01712345678',
+                },
+            },
             format='json',
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['wallet']['balance'], '0.00')
         self.assertEqual(response.data['transaction']['type'], 'withdraw')
         self.assertEqual(response.data['transaction']['direction'], 'debit')
-        self.assertEqual(response.data['transaction']['method'], 'manual')
+        self.assertEqual(response.data['transaction']['method'], 'bkash')
         self.assertEqual(response.data['transaction']['status'], 'pending')
+        self.assertEqual(
+            response.data['transaction']['withdraw']['withdrawal_charge'],
+            '0.00',
+        )
+        self.assertEqual(
+            response.data['transaction']['withdraw']['net_payout_amount'],
+            '500.00',
+        )
+        self.assertNotIn(
+            '01712345678',
+            str(response.data['transaction']['withdraw']['payout_account']),
+        )
 
     def test_invalid_recharge_amount(self):
         for bad in ('0', '-10', '1.234'):
@@ -285,7 +319,18 @@ class WalletAPITests(APITestCase):
 
     def test_withdraw_exceeds_balance(self):
         credit_wallet(get_or_create_wallet(self.profile), Decimal('50.00'))
-        response = self.client.post(self.withdraw_url, {'amount': '100.00'}, format='json')
+        response = self.client.post(
+            self.withdraw_url,
+            {
+                'amount': '100.00',
+                'method': 'bkash',
+                'payout_account': {
+                    'account_number': '01712345678',
+                    'confirm_account_number': '01712345678',
+                },
+            },
+            format='json',
+        )
         self.assertEqual(response.status_code, 400)
         wallet = Wallet.objects.get(customer=self.profile)
         self.assertEqual(wallet.balance, Decimal('50.00'))
@@ -378,7 +423,7 @@ class WalletAPITests(APITestCase):
             transaction_id='LIST-R',
         )
         credit_wallet(get_or_create_wallet(self.profile), Decimal('30.00'))
-        request_withdraw(self.profile, Decimal('10.00'))
+        request_test_withdraw(self.profile, Decimal('10.00'))
         list_response = self.client.get(self.txn_list_url)
         self.assertEqual(list_response.status_code, 200)
         results = list_response.data['results'] if 'results' in list_response.data else list_response.data

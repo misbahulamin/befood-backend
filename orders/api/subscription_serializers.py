@@ -18,7 +18,6 @@ from orders.services.subscription_service import (
 )
 from wallet.services.subscription_delivery_fee import (
     SubscriptionDeliveryFeeError,
-    calculate_subscription_delivery_fee,
     format_fee_summary,
 )
 from user_management.validators import format_bd_phone_e164
@@ -107,6 +106,11 @@ class SubscribeSerializer(serializers.Serializer):
         allow_null=True,
     )
     quantity = serializers.IntegerField(required=False, min_value=1, default=1)
+    delivery_fee_method = serializers.ChoiceField(
+        choices=[('per_meal', 'per_meal'), ('monthly', 'monthly')],
+        required=False,
+        allow_null=True,
+    )
 
     def validate_plan_public_id(self, value):
         try:
@@ -115,6 +119,17 @@ class SubscribeSerializer(serializers.Serializer):
             raise serializers.ValidationError('Meal plan not found.')
         self.context['meal'] = meal
         return value
+
+    def validate(self, attrs):
+        meal = self.context.get('meal')
+        method = attrs.get('delivery_fee_method')
+        method_missing = method is None or str(method).strip() == ''
+        if meal is not None and not bool(getattr(meal, 'is_free_delivery', False)):
+            if method_missing:
+                raise serializers.ValidationError(
+                    {'delivery_fee_method': ['This field is required.']}
+                )
+        return attrs
 
     def create(self, validated_data):
         user = self.context['request'].user
@@ -136,6 +151,7 @@ class SubscribeSerializer(serializers.Serializer):
                 customer_note=validated_data.get('customer_note', ''),
                 meal_preference=validated_data.get('meal_preference'),
                 quantity=validated_data.get('quantity', 1),
+                delivery_fee_method=validated_data.get('delivery_fee_method'),
             )
         except AlreadySubscribedError as exc:
             raise serializers.ValidationError(
@@ -144,11 +160,26 @@ class SubscribeSerializer(serializers.Serializer):
         except PlanUnavailableError as exc:
             raise serializers.ValidationError({'plan_public_id': [str(exc)]})
         except SubscriptionError as exc:
-            field = (
-                'meal_preference'
-                if getattr(exc, 'code', '') in {'INVALID_MEAL_PREFERENCE', 'MEAL_PREFERENCE_REQUIRED', 'MEAL_PREFERENCE_NOT_SUPPORTED'}
-                else 'quantity' if getattr(exc, 'code', '') == 'INVALID_QUANTITY' else 'non_field_errors'
-            )
+            code = getattr(exc, 'code', '') or ''
+            if code in {
+                'INVALID_MEAL_PREFERENCE',
+                'MEAL_PREFERENCE_REQUIRED',
+                'MEAL_PREFERENCE_NOT_SUPPORTED',
+            }:
+                field = 'meal_preference'
+            elif code == 'INVALID_QUANTITY':
+                field = 'quantity'
+            elif code in {
+                'DELIVERY_FEE_METHOD_REQUIRED',
+                'INVALID_DELIVERY_FEE_METHOD',
+                'DELIVERY_FEE_METHOD_DISABLED',
+                'MISSING_SUB_LOCATION',
+                'MISSING_SUBSCRIBER_COUNT',
+                'NO_MATCHING_TIER',
+            }:
+                field = 'delivery_fee_method'
+            else:
+                field = 'non_field_errors'
             payload = {'error_code': [exc.code]} if getattr(exc, 'code', None) else {}
             payload[field] = [str(exc)]
             raise serializers.ValidationError(payload)
@@ -223,14 +254,23 @@ class SubscriptionFeeSummaryMixin(serializers.Serializer):
         cache = self.context.setdefault('_subscription_fee_cache', {})
         if obj.pk not in cache:
             try:
+                from wallet.services.subscription_delivery_fee import (
+                    estimate_fee_for_customer,
+                )
+
                 meal = getattr(obj, 'meal', None)
+                method = getattr(obj, 'delivery_fee_method', None) or 'monthly'
                 cache[obj.pk] = format_fee_summary(
-                    calculate_subscription_delivery_fee(
-                        obj.meal_period_snapshot,
-                        getattr(obj, 'quantity', 1) or 1,
+                    estimate_fee_for_customer(
+                        meal_preference=obj.meal_period_snapshot,
+                        quantity=getattr(obj, 'quantity', 1) or 1,
+                        customer=getattr(obj, 'customer', None),
                         is_free_delivery=bool(
                             meal and getattr(meal, 'is_free_delivery', False)
                         ),
+                        delivery_fee_method=method
+                        if method in ('per_meal', 'monthly')
+                        else 'monthly',
                     )
                 )
             except SubscriptionDeliveryFeeError:
@@ -264,6 +304,9 @@ class CustomerSubscriptionSerializer(SubscriptionProgressMixin, SubscriptionFeeS
             'meal_name_snapshot',
             'meal_period_snapshot',
             'quantity',
+            'delivery_fee_method',
+            'delivery_fee_amount_snapshot',
+            'delivery_fee_rule_code_snapshot',
             'monthly_delivery_fee',
             'fee_rule_code',
             'status',
@@ -288,6 +331,11 @@ class SubscriptionQuoteSerializer(serializers.Serializer):
         allow_null=True,
     )
     quantity = serializers.IntegerField(required=False, min_value=1, default=1)
+    delivery_fee_method = serializers.ChoiceField(
+        choices=[('per_meal', 'per_meal'), ('monthly', 'monthly')],
+        required=False,
+        allow_null=True,
+    )
 
     def validate(self, attrs):
         try:
@@ -301,13 +349,47 @@ class SubscriptionQuoteSerializer(serializers.Serializer):
                 meal, attrs.get('meal_preference'), allow_fallback=True
             )
             qty = normalize_subscription_quantity(attrs.get('quantity', 1))
-            summary = format_fee_summary(
-                calculate_subscription_delivery_fee(
-                    effective,
-                    qty,
-                    is_free_delivery=bool(meal.is_free_delivery),
-                )
+            from wallet.services.subscription_delivery_fee_method import (
+                build_available_methods_estimate,
             )
+
+            request = self.context.get('request')
+            customer = None
+            if request is not None and getattr(request.user, 'is_authenticated', False):
+                customer = getattr(request.user, 'customer_profile', None)
+            estimate = build_available_methods_estimate(
+                customer=customer,
+                meal_preference=effective,
+                quantity=qty,
+                is_free_delivery=bool(meal.is_free_delivery),
+            )
+            method = (attrs.get('delivery_fee_method') or 'monthly').strip().lower()
+            selected = next(
+                (
+                    m
+                    for m in estimate['available_methods']
+                    if m['delivery_fee_method'] == method
+                ),
+                None,
+            )
+            if selected and selected.get('amount') is not None:
+                summary = {
+                    'meal_period': effective,
+                    'quantity': qty,
+                    'monthly_delivery_fee': selected['amount'],
+                    'fee_rule_code': selected.get('fee_rule_code'),
+                    'subscriber_count': selected.get('subscriber_count'),
+                    'delivery_fee_method': method,
+                    'pricing_basis': selected.get('pricing_basis'),
+                }
+            else:
+                summary = {
+                    'meal_period': effective,
+                    'quantity': qty,
+                    'monthly_delivery_fee': None,
+                    'fee_rule_code': None,
+                    'delivery_fee_method': method,
+                }
         except SubscriptionError as exc:
             raise serializers.ValidationError({'meal_preference': [str(exc)]})
         except SubscriptionDeliveryFeeError as exc:
@@ -316,6 +398,7 @@ class SubscriptionQuoteSerializer(serializers.Serializer):
         attrs['effective_meal_period'] = effective
         attrs['used_fallback'] = used_fallback
         attrs['fee_summary'] = summary
+        attrs['fee_estimate'] = estimate
         return attrs
 
 

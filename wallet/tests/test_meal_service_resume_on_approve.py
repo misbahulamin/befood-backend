@@ -12,6 +12,7 @@ from orders.models import OrderWalletSettings
 from orders.services.wallet_balance_thresholds import apply_meal_service_block
 from user_management.models import AdminProfile, CustomerProfile
 from wallet.models import WalletTransaction
+from wallet.tests.withdraw_helpers import request_test_withdraw
 from wallet.services.funding import (
     approve_recharge,
     approve_withdraw,
@@ -86,6 +87,7 @@ class ApproveRechargeMealResumeTests(TestCase):
         settings_obj.min_wallet_balance_to_order = Decimal('500.00')
         settings_obj.low_balance_reminder_threshold = Decimal('300.00')
         settings_obj.meal_stop_threshold = Decimal('150.00')
+        settings_obj.minimum_recharge_amount = Decimal('0.00')
         settings_obj.save()
 
     def _pending_recharge(self, amount: Decimal, trx_id: str):
@@ -179,7 +181,7 @@ class ApproveRechargeMealResumeTests(TestCase):
     def test_withdraw_approve_does_not_restore(self):
         credit_wallet(self.wallet, Decimal('300.00'))
         apply_meal_service_block(self.profile)
-        _, txn, _ = request_withdraw(self.profile, Decimal('10.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('10.00'))
         approve_withdraw(txn, reviewed_by=self.admin)
         self.profile.refresh_from_db()
         self.assertTrue(self.profile.meal_service_blocked_low_balance)
@@ -187,7 +189,7 @@ class ApproveRechargeMealResumeTests(TestCase):
     def test_withdraw_reject_clears_block_when_above_threshold(self):
         """Reservation release restores balance → meal resumes when >= threshold."""
         _set_recharge_balance(self.wallet, Decimal('300.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('50.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('50.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal('250.00'))
         apply_meal_service_block(self.profile)
@@ -210,7 +212,7 @@ class ApproveRechargeMealResumeTests(TestCase):
         settings_obj.save(update_fields=['meal_stop_threshold', 'updated_at'])
 
         _set_recharge_balance(self.wallet, Decimal('120.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('20.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('20.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal('100.00'))
         apply_meal_service_block(self.profile)
@@ -242,6 +244,7 @@ class ApproveRechargeMealResumeAPITests(APITestCase):
         settings_obj.min_wallet_balance_to_order = Decimal('500.00')
         settings_obj.low_balance_reminder_threshold = Decimal('300.00')
         settings_obj.meal_stop_threshold = Decimal('150.00')
+        settings_obj.minimum_recharge_amount = Decimal('0.00')
         settings_obj.save()
 
     def test_approve_response_includes_meal_service_restored(self):
@@ -268,7 +271,7 @@ class ApproveRechargeMealResumeAPITests(APITestCase):
 
     def test_withdraw_approve_meal_service_restored_false(self):
         credit_wallet(self.wallet, Decimal('200.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('20.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('20.00'))
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
         approve_url = reverse(
             'web_wallet_funding:funding-request-approve',
@@ -283,7 +286,7 @@ class ApproveRechargeMealResumeAPITests(APITestCase):
 
     def test_withdraw_reject_response_meal_service_restored_true(self):
         _set_recharge_balance(self.wallet, Decimal('300.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('50.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('50.00'))
         apply_meal_service_block(self.profile)
 
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')

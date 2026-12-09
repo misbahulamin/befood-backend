@@ -77,20 +77,33 @@ def debit_from_customer_withdraw(
     """
     Debit Admin Wallet for a completed customer wallet withdraw (custody out).
 
+    Debits **net payout** (cash leaving the platform). Gross already reserved on
+    the customer wallet; withdrawal_charge is retained on the customer txn and is
+    not posted here as expense/profit.
+
     Idempotent per customer txn via ``customer-withdraw:{txn.public_id}``.
     Raises ``InsufficientFundsError`` when platform float is too low.
     """
     if not customer_funding_credit_enabled():
         return None
 
+    from wallet.services.withdrawal_charges import (
+        resolve_net_payout,
+        resolve_withdrawal_charge,
+    )
+
     customer = customer_txn.wallet.customer
-    amount = customer_txn.amount
+    amount = resolve_net_payout(customer_txn)
+    charge = resolve_withdrawal_charge(customer_txn)
     key = customer_withdraw_idempotency_key(customer_txn)
     note = f'Customer Wallet Withdraw | Txn {customer_txn.public_id}'
     metadata = {
         'purpose': 'customer_wallet_withdraw',
         'customer_wallet_transaction_public_id': str(customer_txn.public_id),
         'customer_public_id': str(getattr(customer, 'public_id', '') or ''),
+        'gross_amount': f'{customer_txn.amount:.2f}',
+        'withdrawal_charge': f'{charge:.2f}',
+        'net_payout_amount': f'{amount:.2f}',
     }
     return debit_admin_wallet(
         amount,

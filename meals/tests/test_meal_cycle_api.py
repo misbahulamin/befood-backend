@@ -482,7 +482,10 @@ class MealCycleAPITestCase(APITestCase):
         )
         meal_row = next(item for item in results if item['public_id'] == str(self.meal.public_id))
         self.assertEqual(meal_row['pricing_status'], 'priced')
-        self.assertNotIn('current_cycle_offering', meal_row)
+        self.assertIn('current_cycle_offering', meal_row)
+        list_offering = meal_row['current_cycle_offering']
+        self.assertIsNotNone(list_offering)
+        self.assertTrue(any(item['name'] == 'Chicken' for item in list_offering['menu_items']))
         self.assertNotIn('price_per_kg', meal_row)
         self.assertNotIn('id', meal_row)
 
@@ -497,6 +500,11 @@ class MealCycleAPITestCase(APITestCase):
         self.assertEqual(offering['total_meals'], 60)
         self.assertIn('menu_items', offering)
         self.assertTrue(any(item['name'] == 'Chicken' for item in offering['menu_items']))
+        # List summary rows must match detail semantics for the same package.
+        self.assertEqual(
+            [(i['name'], i['servings_count']) for i in list_offering['menu_items']],
+            [(i['name'], i['servings_count']) for i in offering['menu_items']],
+        )
         self.assertNotIn('plan_id', offering)
         self.assertNotIn('product_cost', offering)
         self.assertNotIn('profit', offering)

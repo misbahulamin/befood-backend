@@ -306,6 +306,15 @@ class SupportNotificationTests(APITestCase):
         notify_customer_of_admin_reply(message.pk)
         mock_inbox.assert_called_once()
         mock_send.assert_called_once()
+        self.assertEqual(mock_inbox.call_args.kwargs['title'], 'BeFood Support')
+        self.assertEqual(mock_inbox.call_args.kwargs['body'], 'Reply body')
+        self.assertEqual(mock_send.call_args.args[1], 'BeFood Support')
+        self.assertEqual(mock_send.call_args.args[2], 'Reply body')
+        data = mock_send.call_args.args[3]
+        self.assertEqual(data['type'], 'support_reply')
+        self.assertEqual(data['screen'], 'support_inbox')
+        self.assertEqual(data['conversation_public_id'], str(self.conversation.public_id))
+        self.assertEqual(data['message_public_id'], str(message.public_id))
 
     @patch('support.services.notifications.send_to_tokens')
     @patch('support.services.notifications.create_inbox_notification')
@@ -420,7 +429,10 @@ class SupportWebsocketTests(TransactionTestCase):
         # Allow consumer DB work to finish.
         event = await communicator.receive_json_from(timeout=5)
         # May be presence echo from another connection or own message.receive
-        self.assertIn(event['type'], ('message.receive', 'presence.online', 'presence.offline'))
+        self.assertIn(
+            event['type'],
+            ('message.ack', 'message.receive', 'presence.online', 'presence.offline'),
+        )
 
         # Poll DB until message lands (broadcast is sync inside consumer).
         for _ in range(20):

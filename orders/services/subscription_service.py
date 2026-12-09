@@ -341,6 +341,7 @@ def subscribe_customer(
     today: date | None = None,
     meal_preference: str | None = None,
     quantity=None,
+    delivery_fee_method: str | None = None,
 ) -> CustomerSubscription:
     if not meal.is_active or not meal.is_subscribable:
         raise PlanUnavailableError(PLAN_UNAVAILABLE_ERROR)
@@ -355,6 +356,101 @@ def subscribe_customer(
         quantity if quantity is not None else 1
     )
 
+    from decimal import Decimal
+
+    from wallet.services.subscription_delivery_fee import (
+        SubscriptionDeliveryFeeError,
+        calculate_subscription_delivery_fee,
+        format_fee_summary,
+    )
+    from wallet.services.subscription_delivery_fee_method import (
+        DeliveryFeeMethodError,
+        build_fee_method_snapshot,
+        resolve_enabled_methods,
+    )
+
+    is_free_delivery = bool(getattr(meal, 'is_free_delivery', False))
+    resolved_method = delivery_fee_method
+    method_missing = resolved_method is None or str(resolved_method).strip() == ''
+
+    # Free-delivery plans may omit the method; store a zero-fee snapshot.
+    if is_free_delivery and method_missing:
+        priced = calculate_subscription_delivery_fee(
+            effective_period,
+            canonical_quantity,
+            is_free_delivery=True,
+        )
+        amount = priced['amount']
+        if not isinstance(amount, Decimal):
+            amount = Decimal(str(amount))
+        amount = amount.quantize(Decimal('0.01'))
+        fee_snapshot = {
+            'delivery_fee_method': None,
+            'delivery_fee_amount_snapshot': amount,
+            'delivery_fee_rule_code_snapshot': priced.get('fee_rule_code')
+            or 'free_delivery',
+            'delivery_fee_pricing_snapshot': {
+                **format_fee_summary(priced),
+                'amount': f'{amount:.2f}',
+                'is_free_delivery': True,
+            },
+        }
+    else:
+        # Non-free (and free with an explicit method from older clients).
+        if method_missing:
+            enabled = resolve_enabled_methods()
+            if CustomerSubscription.DeliveryFeeMethod.MONTHLY in enabled:
+                resolved_method = CustomerSubscription.DeliveryFeeMethod.MONTHLY
+            elif enabled:
+                resolved_method = enabled[0]
+            else:
+                raise SubscriptionError(
+                    'No delivery fee methods are currently enabled.',
+                    code='DELIVERY_FEE_METHOD_DISABLED',
+                )
+
+        try:
+            fee_snapshot = build_fee_method_snapshot(
+                customer=customer,
+                meal_preference=effective_period,
+                quantity=canonical_quantity,
+                delivery_fee_method=resolved_method,
+                is_free_delivery=is_free_delivery,
+            )
+        except SubscriptionDeliveryFeeError as exc:
+            # Both monthly without sub-location: persist method with provisional
+            # count=1 snapshot; billing will require_review until location is assigned.
+            if getattr(exc, 'code', None) == 'MISSING_SUB_LOCATION':
+                priced = calculate_subscription_delivery_fee(
+                    effective_period,
+                    canonical_quantity,
+                    is_free_delivery=is_free_delivery,
+                    subscriber_count=1,
+                    delivery_fee_method=resolved_method,
+                )
+                amount = priced['amount']
+                if not isinstance(amount, Decimal):
+                    amount = Decimal(str(amount))
+                fee_snapshot = {
+                    'delivery_fee_method': resolved_method,
+                    'delivery_fee_amount_snapshot': amount.quantize(Decimal('0.01')),
+                    'delivery_fee_rule_code_snapshot': priced.get('fee_rule_code')
+                    or '',
+                    'delivery_fee_pricing_snapshot': {
+                        **format_fee_summary(priced),
+                        'amount': f'{amount.quantize(Decimal("0.01")):.2f}',
+                        'provisional_missing_sub_location': True,
+                    },
+                }
+            else:
+                raise SubscriptionError(
+                    str(exc), code=getattr(exc, 'code', None)
+                ) from exc
+        except DeliveryFeeMethodError as exc:
+            raise SubscriptionError(
+                str(exc), code=getattr(exc, 'code', None)
+            ) from exc
+
     started_on = today or business_today()
     subscription = CustomerSubscription.objects.create(
         customer=customer,
@@ -362,6 +458,12 @@ def subscribe_customer(
         meal_name_snapshot=meal.meal_name,
         meal_period_snapshot=effective_period,
         quantity=canonical_quantity,
+        delivery_fee_method=fee_snapshot['delivery_fee_method'],
+        delivery_fee_amount_snapshot=fee_snapshot['delivery_fee_amount_snapshot'],
+        delivery_fee_rule_code_snapshot=fee_snapshot[
+            'delivery_fee_rule_code_snapshot'
+        ],
+        delivery_fee_pricing_snapshot=fee_snapshot['delivery_fee_pricing_snapshot'],
         status=CustomerSubscription.Status.ACTIVE,
         started_on=started_on,
         customer_note=customer_note or '',

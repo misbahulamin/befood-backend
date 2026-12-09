@@ -80,8 +80,13 @@ def is_any_admin_present() -> bool:
 
 
 def is_admin_present_on_conversation(conversation_public_id: str) -> bool:
+    """True only when an admin is on this conversation socket.
+
+    Global inbox-agent presence does not count. Offline admin email uses this
+    so agents on other threads still receive mail.
+    """
     admins = cache.get(f'{PRESENCE_CONVERSATION_ADMINS_PREFIX}{conversation_public_id}') or []
-    return bool(admins) or is_any_admin_present()
+    return bool(admins)
 
 
 def customer_online_for_conversation(conversation_public_id: str) -> bool:

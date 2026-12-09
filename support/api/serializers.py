@@ -6,6 +6,7 @@ from support.services.presence import customer_online_for_conversation, support_
 
 class SupportMessageSerializer(serializers.ModelSerializer):
     public_id = serializers.UUIDField(read_only=True)
+    faq_question_public_id = serializers.SerializerMethodField()
 
     class Meta:
         model = SupportMessage
@@ -15,9 +16,43 @@ class SupportMessageSerializer(serializers.ModelSerializer):
             'body',
             'is_read_by_customer',
             'is_read_by_admin',
+            'is_auto_reply',
+            'message_origin',
+            'faq_question_public_id',
             'created_at',
         )
         read_only_fields = fields
+
+    def get_faq_question_public_id(self, obj) -> str | None:
+        faq = getattr(obj, 'faq_question', None)
+        if faq is None:
+            return None
+        return str(faq.public_id)
+
+
+class FaqReplyCreateSerializer(serializers.Serializer):
+    faq_question_public_id = serializers.UUIDField()
+    client_request_id = serializers.CharField(max_length=128, allow_blank=False)
+
+    def validate_client_request_id(self, value: str) -> str:
+        key = (value or '').strip()
+        if not key:
+            raise serializers.ValidationError('This field is required.')
+        return key
+
+
+class FaqReplyResponseSerializer(serializers.Serializer):
+    customer_message = SupportMessageSerializer()
+    reply_message = SupportMessageSerializer()
+
+
+class SupportAutoReplySettingsSerializer(serializers.Serializer):
+    is_enabled = serializers.BooleanField(required=False)
+    open_time = serializers.CharField(required=False, max_length=8)
+    close_time = serializers.CharField(required=False, max_length=8)
+    delay_minutes = serializers.IntegerField(required=False, min_value=1)
+    during_hours_template = serializers.CharField(required=False, allow_blank=False)
+    outside_hours_template = serializers.CharField(required=False, allow_blank=False)
 
 
 class SupportMessageCreateSerializer(serializers.Serializer):

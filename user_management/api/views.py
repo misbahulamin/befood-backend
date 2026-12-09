@@ -1,4 +1,4 @@
-from django.contrib.auth import login as django_login
+from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponse
 from django.utils.encoding import force_str
@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from ..services.admin_access import is_verified_admin
 from ..services.auth_service import get_admin_login_response, get_login_response, register_customer
-from ..services.auth_otp import AuthOTPError
+from ..services.auth_otp import AuthOTPError, EmailSendError
 from ..services.email_verification import (
     resend_verification_email,
     send_activation_email,
@@ -26,6 +26,7 @@ from ..services.password_reset import (
     validate_password_reset,
     validate_password_reset_otp,
 )
+from .browser_session import clear_browser_session, establish_browser_session
 from .permissions import HasCustomerProfile
 from .serializers import (
     AdminCurrentUserSerializer,
@@ -212,14 +213,29 @@ class ResendVerificationView(APIView):
         request=ResendVerificationSerializer,
         description=(
             'Resend the verification email (OTP + link) for a pending registration '
-            'or legacy unverified account. Respects OTP cooldown and hourly issue caps.'
+            'or legacy unverified account. Respects OTP cooldown and hourly issue caps. '
+            'Returns 429 with code OTP_COOLDOWN or OTP_RATE_LIMITED when no mail is sent.'
         ),
+        responses={
+            200: OpenApiResponse(description='Verification email sent (or already verified / unknown).'),
+            429: OpenApiResponse(description='Cooldown or rate limited; no new email dispatched.'),
+            502: OpenApiResponse(description='SMTP / provider send failed after OTP issue.'),
+        },
     )
     def post(self, request):
         serializer = ResendVerificationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        payload = resend_verification_email(request, serializer.validated_data['email'])
-        return Response(payload)
+        try:
+            payload, http_status = resend_verification_email(
+                request,
+                serializer.validated_data['email'],
+            )
+        except EmailSendError as exc:
+            return Response(
+                {'detail': exc.message, 'code': 'EMAIL_SEND_FAILED'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response(payload, status=http_status)
 
 
 class VerifyEmailOTPView(APIView):
@@ -487,7 +503,9 @@ class CustomerLoginView(APIView):
             'Login customer using email and password. Optional device_token + platform '
             'upsert the FCM token after success. Unverified legacy accounts receive a '
             'not-verified error and a verification email when cooldown allows. '
-            'Pending-only emails (never verified) return invalid credentials.'
+            'Pending-only emails (never verified) return invalid credentials. '
+            'Success also establishes a Django session cookie for Chrome / Browsable API; '
+            'Flutter continues to use Authorization: Token <key> from the JSON body.'
         ),
     )
     def post(self, request):
@@ -525,6 +543,7 @@ class CustomerLoginView(APIView):
             user_agent=request.META.get('HTTP_USER_AGENT', ''),
             auth_provider='email',
         )
+        establish_browser_session(request, user)
         return Response(response_data)
 
 
@@ -630,7 +649,8 @@ class CurrentUserView(APIView):
     @extend_schema(
         tags=['Customer Auth'],
         description=(
-            'Get current authenticated customer information. Sessions do not idle-expire; '
+            'Get current authenticated customer information. Accepts Authorization: Token '
+            '<key> or a Django session cookie. Sessions do not idle-expire; '
             'tokens remain valid until logout or a security revoke event. '
             'Includes verification_status (identity_verified = email OR phone OR social) '
             'and soft phone_verification_required (prompt only; not a hard feature gate).'
@@ -649,8 +669,10 @@ class LogoutView(APIView):
         tags=['Customer Auth'],
         request=LogoutSerializer,
         description=(
-            'Logout current session only. Other devices remain signed in. '
-            'Optional device_token deactivates that FCM token.'
+            'Logout current device only. Revokes the current AuthSession/Token when present '
+            'and clears any Django session cookie. Other devices remain signed in. '
+            'Optional device_token deactivates that FCM token. '
+            'Cookie-authenticated unsafe requests must send CSRF as Django/DRF require.'
         ),
     )
     def post(self, request):
@@ -682,6 +704,7 @@ class LogoutView(APIView):
 
             deactivate_device_token(request.user, device_token)
 
+        clear_browser_session(request)
         return Response({'message': 'Logged out successfully.'})
 
 
@@ -691,13 +714,15 @@ class LogoutAllView(APIView):
     @extend_schema(
         tags=['Customer Auth'],
         description=(
-            'Logout all sessions for the current user and deactivate all FCM device tokens.'
+            'Logout all AuthSessions for the current user, deactivate all FCM device tokens, '
+            'and clear the Django session cookie on this request.'
         ),
     )
     def post(self, request):
         from user_management.services.auth_session import force_logout_user
 
         force_logout_user(request.user)
+        clear_browser_session(request)
         return Response({'message': 'Logged out from all devices successfully.'})
 
 
@@ -730,7 +755,9 @@ class PhoneOtpVerifyView(APIView):
         request=PhoneOtpVerifySerializer,
         description=(
             'Verify phone OTP and create-or-login a password-less customer. '
-            'Returns the unified auth success envelope. '
+            'Returns the unified auth success envelope and establishes a Django session '
+            'cookie for browser clients. Flutter continues to use Authorization: Token '
+            '<key> from the JSON body. '
             'If the request is already authenticated as a customer, the phone is '
             'bound to that account (same as bind verify) — a second User is never created. '
             'Referral code is applied only when a brand-new customer is created; '
@@ -776,6 +803,7 @@ class PhoneOtpVerifyView(APIView):
                 else status.HTTP_400_BAD_REQUEST
             )
             return Response({'detail': exc.message, 'code': exc.code}, status=status_code)
+        establish_browser_session(request, User.objects.get(pk=response_data['user']['id']))
         return Response(response_data)
 
 
@@ -893,7 +921,11 @@ class GoogleOAuthLoginView(APIView):
     @extend_schema(
         tags=['Customer Auth'],
         request=GoogleOAuthLoginSerializer,
-        description='Verify a Google ID token and create-or-login a customer.',
+        description=(
+            'Verify a Google ID token and create-or-login a customer. '
+            'Success returns the unified auth envelope and establishes a Django session '
+            'cookie for browser clients; Flutter uses Authorization: Token <key>.'
+        ),
         responses={
             200: OpenApiResponse(description='Unified auth success envelope.'),
             400: OpenApiResponse(description='Invalid token or configuration.'),
@@ -921,6 +953,7 @@ class GoogleOAuthLoginView(APIView):
                 else status.HTTP_400_BAD_REQUEST
             )
             return Response({'detail': exc.message, 'code': exc.code}, status=status_code)
+        establish_browser_session(request, User.objects.get(pk=response_data['user']['id']))
         return Response(response_data)
 
 
@@ -930,7 +963,11 @@ class FacebookOAuthLoginView(APIView):
     @extend_schema(
         tags=['Customer Auth'],
         request=FacebookOAuthLoginSerializer,
-        description='Verify a Facebook access token and create-or-login a customer.',
+        description=(
+            'Verify a Facebook access token and create-or-login a customer. '
+            'Success returns the unified auth envelope and establishes a Django session '
+            'cookie for browser clients; Flutter uses Authorization: Token <key>.'
+        ),
         responses={
             200: OpenApiResponse(description='Unified auth success envelope.'),
             400: OpenApiResponse(description='Invalid token or configuration.'),
@@ -958,6 +995,7 @@ class FacebookOAuthLoginView(APIView):
                 else status.HTTP_400_BAD_REQUEST
             )
             return Response({'detail': exc.message, 'code': exc.code}, status=status_code)
+        establish_browser_session(request, User.objects.get(pk=response_data['user']['id']))
         return Response(response_data)
 
 

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import Group, User
 from django.core import mail
@@ -13,6 +14,8 @@ from user_management.services.auth_otp import (
     PURPOSE_EMAIL_VERIFICATION,
     PURPOSE_PASSWORD_RESET,
     IssueStatus,
+    OTP_COOLDOWN_MESSAGE,
+    OTP_RATE_LIMITED_MESSAGE,
     hash_otp_code,
     issue_otp,
 )
@@ -319,3 +322,133 @@ class CustomerAuthOTPTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_resend_cooldown_returns_429_without_extra_mail(self):
+        user = self.create_unverified_customer(email='cooldown@example.com')
+        mail.outbox.clear()
+        first = self.client.post(
+            self.resend_url,
+            {'email': user.email},
+            format='json',
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn('otp', first.data)
+        body = str(first.data)
+        self.assertNotRegex(body, r'\b\d{6}\b')
+
+        second = self.client.post(
+            self.resend_url,
+            {'email': user.email},
+            format='json',
+        )
+        self.assertEqual(second.status_code, 429)
+        self.assertEqual(second.data['code'], 'OTP_COOLDOWN')
+        self.assertEqual(second.data['detail'], OTP_COOLDOWN_MESSAGE)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn('otp', second.data)
+
+    def test_resend_rate_limited_returns_429_without_extra_mail(self):
+        user = self.create_unverified_customer(email='ratelimit@example.com')
+        with override_settings(
+            AUTH_OTP_MAX_ISSUES_PER_HOUR=1,
+            AUTH_OTP_RESEND_COOLDOWN_SECONDS=0,
+        ):
+            mail.outbox.clear()
+            first = self.client.post(
+                self.resend_url,
+                {'email': user.email},
+                format='json',
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(len(mail.outbox), 1)
+
+            second = self.client.post(
+                self.resend_url,
+                {'email': user.email},
+                format='json',
+            )
+            self.assertEqual(second.status_code, 429)
+            self.assertEqual(second.data['code'], 'OTP_RATE_LIMITED')
+            self.assertEqual(second.data['detail'], OTP_RATE_LIMITED_MESSAGE)
+            self.assertEqual(len(mail.outbox), 1)
+
+    def test_resend_smtp_failure_not_reported_as_sent(self):
+        user = self.create_unverified_customer(email='smtpfail@example.com')
+        mail.outbox.clear()
+        with patch(
+            'user_management.services.email_verification.EmailMultiAlternatives.send',
+            side_effect=OSError('smtp down'),
+        ):
+            response = self.client.post(
+                self.resend_url,
+                {'email': user.email},
+                format='json',
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.data['code'], 'EMAIL_SEND_FAILED')
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertNotIn('otp', response.data)
+        self.assertNotRegex(str(response.data), r'\b\d{6}\b')
+
+    def test_unverified_account_resend_issued_puts_one_mail_and_verify_locks(self):
+        user = self.create_unverified_customer(email='profileotp@example.com')
+        mail.outbox.clear()
+        response = self.client.post(
+            self.resend_url,
+            {'email': user.email},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('sent again', response.data['message'])
+        self.assertNotIn('otp', response.data)
+
+        otp_record = CustomerAuthOTP.objects.get(
+            user=user,
+            purpose=PURPOSE_EMAIL_VERIFICATION,
+        )
+        # Recover plaintext only via controlled issue helper for verify path.
+        # Re-issue with force is blocked by cooldown; extract from subject for test.
+        subject = mail.outbox[0].subject
+        otp = subject.split(' ', 1)[0]
+        self.assertRegex(otp, r'^\d{6}$')
+        self.assertEqual(otp_record.code_hash, hash_otp_code(otp))
+
+        verify = self.client.post(
+            self.verify_otp_url,
+            {'email': user.email, 'otp': otp},
+            format='json',
+        )
+        self.assertEqual(verify.status_code, 200)
+        self.assertTrue(verify.data.get('email_verified'))
+        self.assertNotIn('otp', verify.data)
+        user.customer_profile.refresh_from_db()
+        self.assertTrue(user.customer_profile.is_email_verified)
+
+        # Invalid OTP must not flip verified for a fresh unverified account.
+        other = self.create_unverified_customer(email='profileotp-bad@example.com')
+        self.plaintext_from_issue(other, PURPOSE_EMAIL_VERIFICATION)
+        bad = self.client.post(
+            self.verify_otp_url,
+            {'email': other.email, 'otp': '000000'},
+            format='json',
+        )
+        self.assertEqual(bad.status_code, 400)
+        other.customer_profile.refresh_from_db()
+        self.assertFalse(other.customer_profile.is_email_verified)
+
+        # Expired OTP must not flip verified.
+        expired_user = self.create_unverified_customer(email='profileotp-exp@example.com')
+        expired_otp = self.plaintext_from_issue(expired_user, PURPOSE_EMAIL_VERIFICATION)
+        CustomerAuthOTP.objects.filter(user=expired_user).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        expired = self.client.post(
+            self.verify_otp_url,
+            {'email': expired_user.email, 'otp': expired_otp},
+            format='json',
+        )
+        self.assertEqual(expired.status_code, 400)
+        expired_user.customer_profile.refresh_from_db()
+        self.assertFalse(expired_user.customer_profile.is_email_verified)

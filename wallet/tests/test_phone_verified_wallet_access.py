@@ -24,6 +24,12 @@ def _set_meal_stop_threshold(amount: Decimal) -> None:
     settings_obj.save(update_fields=['meal_stop_threshold', 'updated_at'])
 
 
+def _set_minimum_recharge_amount(amount: Decimal) -> None:
+    settings_obj = OrderWalletSettings.load()
+    settings_obj.minimum_recharge_amount = amount
+    settings_obj.save(update_fields=['minimum_recharge_amount', 'updated_at'])
+
+
 def _make_phone_only_customer(username='phone_u1', phone='1718888001'):
     """Mirror phone OTP registration: blank email, phone verified, CUSTOMER group."""
     user = User(username=username, email='')
@@ -76,6 +82,7 @@ class PhoneVerifiedWalletAccessAPITests(APITestCase):
         platform.balance = Decimal('5000.00')
         platform.save(update_fields=['balance', 'updated_at'])
         _set_meal_stop_threshold(Decimal('0.00'))
+        _set_minimum_recharge_amount(Decimal('0.00'))
 
     def test_phone_only_customer_can_get_wallet_and_recharge(self):
         wallet = self.client.get(self.wallet_url)
@@ -101,7 +108,14 @@ class PhoneVerifiedWalletAccessAPITests(APITestCase):
 
         response = self.client.post(
             self.withdraw_url,
-            {'amount': '50.00'},
+            {
+                'amount': '50.00',
+                'method': 'bkash',
+                'payout_account': {
+                    'account_number': '01712345678',
+                    'confirm_account_number': '01712345678',
+                },
+            },
             format='json',
         )
         # Identity must pass; expect pending withdraw (200), not identity 403.

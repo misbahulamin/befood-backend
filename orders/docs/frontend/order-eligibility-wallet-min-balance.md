@@ -11,6 +11,7 @@ Monthly `POST /orders/` is retired. See [`customer-meal-subscription.md`](custom
 - Admin: `GET|PATCH /api/v1/web/orders/order-wallet-settings/`
 - Customer wallet: `GET /wallet/` includes `min_wallet_balance_to_order`
 - Subscribe `400` may return insufficient-balance or frozen-wallet messages (in addition to already-subscribed)
+- Admin settings also expose `max_meal_block_days` (integer ≥ 1, default 45): maximum inclusive business days on a low-balance meal block before automatic subscription cancellation. **Not a BDT amount.** Customers are **not** required to display this field.
 
 ## Integration steps
 
@@ -20,6 +21,14 @@ Monthly `POST /orders/` is retired. See [`customer-meal-subscription.md`](custom
 2. Show editable field for `min_wallet_balance_to_order` (decimal string, 2 places).
 3. Save with `PATCH` same URL and body `{ "min_wallet_balance_to_order": "600.00" }`.
 4. Label clearly: “Minimum wallet balance required to subscribe (BDT). Subscribe does not charge the wallet.”
+
+### Admin panel — maximum meal-block days
+
+1. Same `GET|PATCH /api/v1/web/orders/order-wallet-settings/` endpoint.
+2. Show integer field `max_meal_block_days` next to wallet thresholds (day count, **not** BDT).
+3. Reject `0` / negatives in the UI before save; server also rejects with validation errors and leaves the stored value unchanged.
+4. Example patch: `{ "max_meal_block_days": 30 }` — money-threshold ordering is unchanged when only this field is patched.
+5. Customer apps do not need to read or display this field.
 
 ### Customer app — before Subscribe CTA
 
@@ -84,6 +93,29 @@ Content-Type: application/json
   "updated_at": "2026-07-29T12:00:00.000000+06:00"
 }
 ```
+
+### Admin patch max meal-block days
+
+```http
+PATCH /api/v1/web/orders/order-wallet-settings/
+Authorization: Token <admin-token>
+Content-Type: application/json
+
+{ "max_meal_block_days": 30 }
+```
+
+```json
+{
+  "min_wallet_balance_to_order": "500.00",
+  "low_balance_reminder_threshold": "300.00",
+  "meal_stop_threshold": "200.00",
+  "minimum_recharge_amount": "500.00",
+  "max_meal_block_days": 30,
+  "updated_at": "2026-12-09T12:00:00.000000+06:00"
+}
+```
+
+Default on first load when no row existed: `max_meal_block_days` is `45`.
 
 ### Order create — insufficient balance
 

@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -8,11 +9,16 @@ from django.template.loader import render_to_string
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import base36_to_int, urlsafe_base64_decode, urlsafe_base64_encode
 from django.utils import timezone
+from rest_framework import status
 
 from .auth_session import is_phone_verification_required
 from .auth_otp import (
     AuthOTPError,
+    EMAIL_SEND_FAILED_MESSAGE,
+    EmailSendError,
     IssueStatus,
+    OTP_COOLDOWN_MESSAGE,
+    OTP_RATE_LIMITED_MESSAGE,
     PURPOSE_EMAIL_VERIFICATION,
     consume_otp,
     issue_otp,
@@ -30,6 +36,8 @@ from .pending_registration import (
     verify_pending_email_with_link,
     verify_pending_email_with_otp,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _email_verify_success_payload(message: str, profile=None, *, referral_outcome=None) -> dict:
@@ -92,12 +100,20 @@ def send_activation_email(request, user, *, force_new_otp: bool = False):
             'otp_ttl_minutes': int(getattr(settings, 'AUTH_OTP_TTL_SECONDS', 600)) // 60,
         },
     )
+    # Never put plaintext OTP into logs; keep it only in the email body.
     subject = render_to_string('emails/customer_activation_subject.txt', context).strip()
     text_body = render_to_string('emails/customer_activation_email.txt', context)
     html_body = render_to_string('emails/customer_activation_email.html', context)
     email = EmailMultiAlternatives(subject, text_body, settings.DEFAULT_FROM_EMAIL, [user.email])
     email.attach_alternative(html_body, 'text/html')
-    email.send(fail_silently=False)
+    try:
+        email.send(fail_silently=False)
+    except Exception:
+        logger.exception(
+            'Failed to send verification email to %s (otp redacted)',
+            user.email,
+        )
+        raise EmailSendError(EMAIL_SEND_FAILED_MESSAGE) from None
     return issue.status
 
 
@@ -218,24 +234,48 @@ def verify_email_link(uidb64: str, token: str) -> tuple[dict, int]:
     return _email_verify_success_payload(EMAIL_VERIFIED_SUCCESS_MESSAGE, user.customer_profile), 200
 
 
-def resend_verification_email(request, email: str) -> dict:
-    """Resend for pending registrations, with legacy User fallback."""
+def _issue_status_to_resend_response(issue_status: IssueStatus) -> tuple[dict, int]:
+    """Map OTP issue status to honest HTTP payload (align with phone OTP)."""
+    if issue_status == IssueStatus.REUSED:
+        return (
+            {'detail': OTP_COOLDOWN_MESSAGE, 'code': 'OTP_COOLDOWN'},
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    if issue_status == IssueStatus.RATE_LIMITED:
+        return (
+            {'detail': OTP_RATE_LIMITED_MESSAGE, 'code': 'OTP_RATE_LIMITED'},
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    return {'message': 'Verification email has been sent again.'}, status.HTTP_200_OK
+
+
+def resend_verification_email(request, email: str) -> tuple[dict, int]:
+    """
+    Resend for pending registrations, with legacy User fallback.
+
+    Returns ``(payload, http_status)``. Only ``IssueStatus.ISSUED`` yields a
+    “sent again” success. Cooldown reuse and hourly caps return 429 with stable
+    ``code`` values aligned with phone OTP.
+    """
     normalized = normalize_email(email)
     if email_owned_by_verified_customer(normalized):
-        return {'message': 'This email is already verified.'}
+        return {'message': 'This email is already verified.'}, status.HTTP_200_OK
 
     pending = get_active_pending(normalized)
     if pending is not None:
-        send_pending_activation_email(request, pending)
-        return {'message': 'Verification email has been sent again.'}
+        issue_status = send_pending_activation_email(request, pending)
+        return _issue_status_to_resend_response(issue_status)
 
     user = User.objects.filter(email__iexact=normalized).first()
     if not user or not hasattr(user, 'customer_profile'):
-        return {'message': 'If the account exists, verification instructions will be sent.'}
+        return (
+            {'message': 'If the account exists, verification instructions will be sent.'},
+            status.HTTP_200_OK,
+        )
     if user.customer_profile.is_email_verified:
-        return {'message': 'This email is already verified.'}
-    send_activation_email(request, user)
-    return {'message': 'Verification email has been sent again.'}
+        return {'message': 'This email is already verified.'}, status.HTTP_200_OK
+    issue_status = send_activation_email(request, user)
+    return _issue_status_to_resend_response(issue_status)
 
 
 # Re-export for callers that imported these names previously via this module.

@@ -35,6 +35,18 @@ SUPPORT_MESSAGE_MAX_LENGTH=5000
 
 Local tests use `InMemoryChannelLayer` automatically when `manage.py test` runs (`core.settings.local`).
 
+### When Redis is unavailable
+
+Channel broadcasts are best-effort. If Redis is down:
+
+1. REST send, reply, start, and mark-read still succeed. The row is already saved.
+2. Live `message.receive` / `conversation.updated` are skipped and a warning is logged (`Support channel broadcast failed`).
+3. Clients recover by reloading history: customer `GET /api/v1/support/inbox/`, admin conversation detail.
+4. Restore Redis (`CHANNEL_REDIS_URL` or `REDIS_URL`), then restart Daphne so new sockets join groups again.
+5. Presence keys live in the same cache. After Redis returns, users look offline until they reconnect and send `presence.ping` (every 30s while a support socket is open; TTL default 60s). Do not treat a missing key as online.
+
+Optional send retry safety: `Idempotency-Key` (REST) or `client_message_id` (WebSocket), cache TTL `SUPPORT_IDEMPOTENCY_TTL_SECONDS` (default 86400).
+
 ## Migration
 
 ```bash

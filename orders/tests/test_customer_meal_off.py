@@ -363,6 +363,30 @@ class CustomerMealOffAPITestCase(APITestCase):
         bad = self.client.patch(url, {'timezone': 'Not/AZone'}, format='json')
         self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_public_get_returns_admin_saved_settings(self):
+        """Customers and anonymous clients can read the same singleton settings Admin saves."""
+        self._auth(self.admin_token)
+        url = reverse('web_orders:meal-off-settings')
+        patched = self.client.patch(
+            url,
+            {'lunch_off_time': '00:01:00', 'dinner_off_time': '16:01:00'},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, status.HTTP_200_OK)
+
+        self._auth(self.customer_token)
+        customer_get = self.client.get(url)
+        self.assertEqual(customer_get.status_code, status.HTTP_200_OK)
+        self.assertEqual(customer_get.data['timezone'], 'Asia/Dhaka')
+        self.assertEqual(customer_get.data['lunch_off_time'], '00:01:00')
+        self.assertEqual(customer_get.data['dinner_off_time'], '16:01:00')
+
+        self.client.credentials()
+        anon_get = self.client.get(url)
+        self.assertEqual(anon_get.status_code, status.HTTP_200_OK)
+        self.assertEqual(anon_get.data['lunch_off_time'], '00:01:00')
+        self.assertEqual(anon_get.data['dinner_off_time'], '16:01:00')
+
     def test_non_admin_cannot_update_settings(self):
         self._auth(self.customer_token)
         response = self.client.patch(

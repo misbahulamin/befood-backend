@@ -180,6 +180,7 @@ class OrderWalletSettingsSerializer(serializers.ModelSerializer):
             'guest_meal_monthly_limit',
             'test_meal_box_price',
             'test_meal_lifetime_quota',
+            'max_meal_block_days',
             'updated_at',
         )
         read_only_fields = ('updated_at',)
@@ -233,6 +234,15 @@ class OrderWalletSettingsSerializer(serializers.ModelSerializer):
         if limit < 1:
             raise serializers.ValidationError('Must be a positive integer.')
         return limit
+
+    def validate_max_meal_block_days(self, value):
+        try:
+            days = int(value)
+        except (TypeError, ValueError) as exc:
+            raise serializers.ValidationError('Must be a positive integer.') from exc
+        if days < 1:
+            raise serializers.ValidationError('Must be a positive integer.')
+        return days
 
     def validate(self, attrs):
         instance = getattr(self, 'instance', None)

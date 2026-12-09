@@ -14,6 +14,7 @@ from admin_wallet.services.ledger import get_or_create_platform_wallet
 from orders.models import OrderWalletSettings
 from user_management.models import AdminProfile, CustomerProfile
 from wallet.models import Wallet, WalletTransaction
+from wallet.tests.withdraw_helpers import request_test_withdraw
 from wallet.services.funding import (
     DuplicateProviderRefError,
     FundingRequestConflictError,
@@ -39,6 +40,12 @@ def _set_meal_stop_threshold(amount: Decimal) -> None:
     settings_obj = OrderWalletSettings.load()
     settings_obj.meal_stop_threshold = amount
     settings_obj.save(update_fields=['meal_stop_threshold', 'updated_at'])
+
+
+def _set_minimum_recharge_amount(amount: Decimal) -> None:
+    settings_obj = OrderWalletSettings.load()
+    settings_obj.minimum_recharge_amount = amount
+    settings_obj.save(update_fields=['minimum_recharge_amount', 'updated_at'])
 
 
 def _ensure_active_subscription(profile) -> None:
@@ -143,6 +150,7 @@ class ManualFundingServiceTests(TestCase):
         platform.save(update_fields=['balance', 'updated_at'])
         # Default meal_stop is 200; zero it so legacy funding tests focus on custody.
         _set_meal_stop_threshold(Decimal('0.00'))
+        _set_minimum_recharge_amount(Decimal('0.00'))
 
     def test_request_recharge_pending_no_balance_change(self):
         with self.captureOnCommitCallbacks(execute=True):
@@ -255,7 +263,7 @@ class ManualFundingServiceTests(TestCase):
         funding_before = platform.total_customer_funding or Decimal('0.00')
         balance_before = platform.balance
 
-        _, txn, _ = request_withdraw(self.profile, Decimal('200.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('200.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, Decimal('300.00'))
 
@@ -323,11 +331,11 @@ class ManualFundingServiceTests(TestCase):
         self.assertEqual(self.wallet.withdrawable_balance, Decimal('320.00'))
 
         with self.assertRaises(InsufficientFundsError):
-            request_withdraw(self.profile, Decimal('400.00'))
+            request_test_withdraw(self.profile, Decimal('400.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.recharge_balance, Decimal('420.00'))
 
-        _, txn, _ = request_withdraw(self.profile, Decimal('300.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('300.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.recharge_balance, Decimal('120.00'))
         self.assertEqual(txn.status, WalletTransaction.Status.PENDING)
@@ -337,7 +345,7 @@ class ManualFundingServiceTests(TestCase):
         _set_meal_stop_threshold(Decimal('100.00'))
         credit_wallet(self.wallet, Decimal('100.00'))
         with self.assertRaises(InsufficientFundsError):
-            request_withdraw(self.profile, Decimal('1.00'))
+            request_test_withdraw(self.profile, Decimal('1.00'))
 
     def test_withdraw_ignores_commission_for_maximum(self):
         _ensure_active_subscription(self.profile)
@@ -350,8 +358,8 @@ class ManualFundingServiceTests(TestCase):
         )
         self.assertEqual(self.wallet.withdrawable_balance, Decimal('50.00'))
         with self.assertRaises(InsufficientFundsError):
-            request_withdraw(self.profile, Decimal('51.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('50.00'))
+            request_test_withdraw(self.profile, Decimal('51.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('50.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.commission_balance, Decimal('500.00'))
         self.assertEqual(self.wallet.recharge_balance, Decimal('100.00'))
@@ -360,9 +368,9 @@ class ManualFundingServiceTests(TestCase):
     def test_withdraw_reserves_and_reject_releases(self):
         credit_wallet(self.wallet, Decimal('200.00'))
         with self.captureOnCommitCallbacks(execute=True):
-            wallet, txn, created = request_withdraw(self.profile, Decimal('80.00'))
+            wallet, txn, created = request_test_withdraw(self.profile, Decimal('80.00'))
         self.assertTrue(created)
-        self.assertEqual(txn.method, WalletTransaction.Method.MANUAL)
+        self.assertEqual(txn.method, WalletTransaction.Method.BKASH)
         wallet.refresh_from_db()
         self.assertEqual(wallet.balance, Decimal('120.00'))
         self.assertEqual(len(mail.outbox), 1)
@@ -372,7 +380,7 @@ class ManualFundingServiceTests(TestCase):
 
     def test_withdraw_approve_debits_custody(self):
         credit_wallet(self.wallet, Decimal('100.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('40.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('40.00'))
         before = get_or_create_platform_wallet().balance
         approve_withdraw(txn, reviewed_by=self.admin)
         txn.refresh_from_db()
@@ -390,7 +398,7 @@ class ManualFundingServiceTests(TestCase):
 
     def test_float_shortfall_non_mutating(self):
         credit_wallet(self.wallet, Decimal('50.00'))
-        _, txn, _ = request_withdraw(self.profile, Decimal('25.00'))
+        _, txn, _ = request_test_withdraw(self.profile, Decimal('25.00'))
         platform = get_or_create_platform_wallet()
         platform.balance = Decimal('0.00')
         platform.save(update_fields=['balance', 'updated_at'])
@@ -441,7 +449,7 @@ class ManualFundingServiceTests(TestCase):
             idempotency_key='shared-key',
         )
         with self.assertRaises(IdempotencyConflictError):
-            request_withdraw(
+            request_test_withdraw(
                 self.profile,
                 Decimal('10.00'),
                 idempotency_key='shared-key',
@@ -472,12 +480,12 @@ class ManualFundingServiceTests(TestCase):
 
     def test_withdraw_idempotency_after_reservation(self):
         credit_wallet(self.wallet, Decimal('100.00'))
-        _, first, _ = request_withdraw(
+        _, first, _ = request_test_withdraw(
             self.profile,
             Decimal('60.00'),
             idempotency_key='w-key',
         )
-        _, second, created = request_withdraw(
+        _, second, created = request_test_withdraw(
             self.profile,
             Decimal('60.00'),
             idempotency_key='w-key',
@@ -492,13 +500,13 @@ class ManualFundingServiceTests(TestCase):
         from wallet.services.ledger import InvalidAmountError
 
         with self.assertRaises(InvalidAmountError):
-            request_withdraw(self.profile, MAX_FUNDING_AMOUNT + Decimal('1.00'))
+            request_test_withdraw(self.profile, MAX_FUNDING_AMOUNT + Decimal('1.00'))
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.balance, MAX_FUNDING_AMOUNT)
 
     def test_frozen_after_pending_still_resolvable(self):
         credit_wallet(self.wallet, Decimal('100.00'))
-        _, wtxn, _ = request_withdraw(self.profile, Decimal('30.00'))
+        _, wtxn, _ = request_test_withdraw(self.profile, Decimal('30.00'))
         _, rtxn, _ = request_recharge(
             self.profile,
             Decimal('20.00'),
@@ -581,6 +589,7 @@ class ManualFundingAPITests(APITestCase):
         platform.balance = Decimal('5000.00')
         platform.save(update_fields=['balance', 'updated_at'])
         _set_meal_stop_threshold(Decimal('0.00'))
+        _set_minimum_recharge_amount(Decimal('0.00'))
 
     def test_customer_recharge_and_admin_approve(self):
         with self.captureOnCommitCallbacks(execute=True):
@@ -735,6 +744,7 @@ class ConcurrentFundingTests(TransactionTestCase):
     def setUp(self):
         self.user, self.profile = _make_customer(username='conc1', phone='1710000001')
         get_or_create_wallet(self.profile)
+        _set_minimum_recharge_amount(Decimal('0.00'))
 
     def test_duplicate_provider_ref_integrity_path(self):
         request_recharge(
