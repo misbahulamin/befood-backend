@@ -89,26 +89,39 @@ def _find_idempotent_payment(
 
 def serialize_delivery_fee_payment(payment: DeliveryFeePayment) -> dict:
     admin = payment.deducted_by_admin
+    txn = payment.wallet_transaction
+    amount = payment.amount
     return {
         'public_id': str(payment.public_id),
         'customer_public_id': str(payment.customer.public_id),
-        'amount': f'{payment.amount.quantize(Decimal("0.01")):.2f}',
+        'amount': (
+            f'{amount.quantize(Decimal("0.01")):.2f}' if amount is not None else None
+        ),
         'payment_month': payment.payment_month,
         'payment_year': payment.payment_year,
         'period_label': billing_period_label(payment.payment_year, payment.payment_month),
         'status': payment.status,
         'reason': payment.reason,
+        'failure_reason': getattr(payment, 'failure_reason', '') or None,
         'source': payment.source,
+        'fee_rule_code': payment.fee_rule_code or None,
+        'pricing_snapshot': getattr(payment, 'pricing_snapshot', None) or {},
+        'next_retry_at': getattr(payment, 'next_retry_at', None),
         'deducted_by_admin': _admin_display(admin) or None,
         'deducted_by_admin_id': admin.pk if admin else None,
-        'wallet_transaction_public_id': str(payment.wallet_transaction.public_id),
+        'wallet_transaction_public_id': str(txn.public_id) if txn else None,
         'wallet_balance_after': (
-            f'{payment.wallet_transaction.balance_after.quantize(Decimal("0.01")):.2f}'
-            if payment.wallet_transaction.balance_after is not None
+            f'{txn.balance_after.quantize(Decimal("0.01")):.2f}'
+            if txn is not None and txn.balance_after is not None
             else None
         ),
         'created_at': payment.created_at,
-        'paid_at': payment.created_at,
+        'paid_at': getattr(payment, 'paid_at', None)
+        or (
+            payment.created_at
+            if payment.status == DeliveryFeePayment.Status.PAID
+            else None
+        ),
     }
 
 
@@ -147,7 +160,7 @@ def charge_delivery_fee(
 
     existing = _find_idempotent_payment(locked, idempotency_key)
     if existing is not None:
-        existing_amount = existing.amount.quantize(Decimal('0.01'))
+        existing_amount = (existing.amount or Decimal('0.00')).quantize(Decimal('0.01'))
         if existing_amount != amount:
             raise IdempotencyConflictError(
                 'Idempotency key was reused with a different amount.'
@@ -162,91 +175,52 @@ def charge_delivery_fee(
             )
         return existing, False
 
-    paid_exists = (
-        DeliveryFeePayment.objects.select_for_update()
-        .filter(
-            customer=customer,
-            payment_year=year,
-            payment_month=month,
-            status=DeliveryFeePayment.Status.PAID,
-        )
-        .exists()
+    from wallet.services.monthly_delivery_fee_billing import (
+        MonthlyBillingAlreadyPaidError,
+        MonthlyBillingError,
+        attempt_monthly_delivery_fee_billing,
     )
-    if paid_exists:
-        raise DeliveryFeeAlreadyPaidError(
-            f'Delivery fee already paid for {billing_period_label(year, month)}.'
-        )
-
-    period = billing_period_label(year, month)
-    note = f'{period} Delivery Fee'
-    meta = {
-        'purpose': 'delivery_fee',
-        'payment_month': month,
-        'payment_year': year,
-        'reason': reason_clean,
-        'actor_admin_id': actor_admin.pk,
-        'actor_admin_name': _admin_display(actor_admin),
-        **(metadata or {}),
-    }
 
     try:
-        txn = debit_wallet(
-            locked,
-            amount,
-            type=WalletTransaction.Type.DELIVERY_FEE_PAYMENT,
-            method=WalletTransaction.Method.MANUAL,
-            status=WalletTransaction.Status.COMPLETED,
-            note=note,
-            idempotency_key=idempotency_key or None,
-            metadata=meta,
-        )
-    except InsufficientFundsError as exc:
-        raise InsufficientFundsError('Insufficient wallet balance') from exc
-
-    now = timezone.now()
-    txn.reviewed_by = actor_admin.user
-    txn.reviewed_at = now
-    txn.save(update_fields=['reviewed_by', 'reviewed_at', 'updated_at'])
-
-    try:
-        payment = DeliveryFeePayment.objects.create(
-            customer=customer,
-            amount=amount,
+        payment, created = attempt_monthly_delivery_fee_billing(
+            customer,
             payment_month=month,
             payment_year=year,
-            status=DeliveryFeePayment.Status.PAID,
-            deducted_by_admin=actor_admin,
-            wallet_transaction=txn,
+            actor_admin=actor_admin,
+            amount_override=amount,
             reason=reason_clean,
+            idempotency_key=idempotency_key,
             source=source or DeliveryFeePayment.Source.MANUAL,
-            fee_rule_code=(fee_rule_code or '').strip(),
-            service_area_public_id=service_area_public_id,
-            metadata=metadata or {},
+            force_outside_window=True,
+            bypass_automation_flag=True,
         )
-    except IntegrityError as exc:
-        raise DeliveryFeeAlreadyPaidError(
-            f'Delivery fee already paid for {period}.'
-        ) from exc
+    except MonthlyBillingAlreadyPaidError as exc:
+        raise DeliveryFeeAlreadyPaidError(str(exc)) from exc
+    except MonthlyBillingError as exc:
+        raise DeliveryFeeError(str(exc)) from exc
 
-    txn_meta = dict(txn.metadata or {})
-    txn_meta['delivery_fee_payment_public_id'] = str(payment.public_id)
-    txn.metadata = txn_meta
-    txn.save(update_fields=['metadata', 'updated_at'])
+    if payment.status == DeliveryFeePayment.Status.PAID:
+        if created:
+            updates = []
+            if fee_rule_code:
+                payment.fee_rule_code = fee_rule_code.strip()
+                updates.append('fee_rule_code')
+            if service_area_public_id is not None:
+                payment.service_area_public_id = service_area_public_id
+                updates.append('service_area_public_id')
+            if metadata:
+                payment.metadata = {**(payment.metadata or {}), **metadata}
+                updates.append('metadata')
+            if updates:
+                payment.save(update_fields=[*updates, 'updated_at'])
+        return payment, created
 
-    evaluate_meal_stop_after_debit(customer)
-
-    payment_id = payment.pk
-
-    def _notify():
-        from wallet.services.delivery_fee_notifications import (
-            notify_customer_delivery_fee_deducted,
-        )
-
-        notify_customer_delivery_fee_deducted(payment_id)
-
-    transaction.on_commit(_notify)
-
-    return payment, True
+    reason_code = payment.failure_reason or payment.status
+    if reason_code in {'INSUFFICIENT_BALANCE', 'INSUFFICIENT_NEXT_MEAL_RESIDUAL'}:
+        raise InsufficientFundsError('Insufficient wallet balance')
+    if reason_code == 'WALLET_FROZEN':
+        raise WalletFrozenError('Wallet is frozen.')
+    raise DeliveryFeeError(f'Unable to collect delivery fee ({reason_code}).')
 
 
 def list_customer_delivery_fee_payments(customer: CustomerProfile):
@@ -268,6 +242,7 @@ def build_delivery_fee_context(customer: CustomerProfile) -> dict:
         get_customer_wallet,
     )
     from user_management.validators import format_bd_phone_e164
+    from wallet.services.monthly_delivery_fee_billing import next_eligible_meal_price
 
     wallet = get_customer_wallet(customer)
     if wallet is None:
@@ -277,22 +252,27 @@ def build_delivery_fee_context(customer: CustomerProfile) -> dict:
         serialize_delivery_fee_payment(p)
         for p in list_customer_delivery_fee_payments(customer)[:24]
     ]
+    today = timezone.localdate()
+    current_rows = [
+        h
+        for h in history
+        if h['payment_year'] == today.year and h['payment_month'] == today.month
+    ]
     current_month_paid = next(
-        (
-            h
-            for h in history
-            if h['status'] == DeliveryFeePayment.Status.PAID
-            and h['payment_year'] == timezone.localdate().year
-            and h['payment_month'] == timezone.localdate().month
-        ),
+        (h for h in current_rows if h['status'] == DeliveryFeePayment.Status.PAID),
         None,
     )
+    current_row = current_month_paid or (current_rows[0] if current_rows else None)
 
     phone = customer.phone or ''
     try:
         phone_display = format_bd_phone_e164(phone) if phone else ''
     except Exception:
         phone_display = phone
+
+    active = build_active_subscription_payload(customer)
+    sub_location = getattr(customer, 'delivery_sub_location', None)
+    next_meal = next_eligible_meal_price(customer)
 
     return {
         'customer_public_id': str(customer.public_id),
@@ -304,7 +284,17 @@ def build_delivery_fee_context(customer: CustomerProfile) -> dict:
         'commission_balance': f'{wallet.commission_balance.quantize(Decimal("0.01")):.2f}',
         'wallet_status': wallet.status,
         'wallet_currency': wallet.currency,
-        'active_subscription': build_active_subscription_payload(customer),
+        'active_subscription': active,
+        'delivery_fee_method': (active or {}).get('delivery_fee_method'),
+        'sub_location_public_id': (
+            str(sub_location.public_id) if sub_location is not None else None
+        ),
+        'next_meal_reserve': f'{next_meal.quantize(Decimal("0.01")):.2f}',
+        'current_month_status': current_row['status'] if current_row else None,
+        'current_month_failure_reason': (
+            current_row.get('failure_reason') if current_row else None
+        ),
+        'current_month_amount': current_row.get('amount') if current_row else None,
         'current_month_delivery_fee_paid': (
             current_month_paid['amount'] if current_month_paid else '0.00'
         ),

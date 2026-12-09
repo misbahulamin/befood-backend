@@ -22,6 +22,14 @@ logger = logging.getLogger(__name__)
 
 SUPPORT_SCREEN = 'support_inbox'
 SUPPORT_TYPE = 'support_reply'
+PREVIEW_MAX = 200
+
+
+def message_preview(body: str) -> str:
+    text = (body or '').strip()
+    if len(text) <= PREVIEW_MAX:
+        return text
+    return f'{text[: PREVIEW_MAX - 3]}...'
 
 
 def _customer_display(message: SupportMessage) -> tuple[str, str]:
@@ -32,7 +40,21 @@ def _customer_display(message: SupportMessage) -> tuple[str, str]:
     return name, identifier
 
 
+def _should_notify_customer(message: SupportMessage) -> bool:
+    if message.sender_type == SupportMessage.SenderType.ADMIN:
+        return True
+    if message.sender_type != SupportMessage.SenderType.SYSTEM:
+        return False
+    origin = getattr(message, 'message_origin', '') or ''
+    if origin == SupportMessage.MessageOrigin.FAQ:
+        return True
+    if message.is_auto_reply or origin == SupportMessage.MessageOrigin.HOURS_AUTO:
+        return True
+    return False
+
+
 def notify_customer_of_admin_reply(message_id: int) -> None:
+    """Best-effort offline push for admin replies and auto-reply system messages."""
     try:
         message = SupportMessage.objects.select_related(
             'conversation',
@@ -42,7 +64,7 @@ def notify_customer_of_admin_reply(message_id: int) -> None:
     except SupportMessage.DoesNotExist:
         return
 
-    if message.sender_type != SupportMessage.SenderType.ADMIN:
+    if not _should_notify_customer(message):
         return
 
     conversation = message.conversation
@@ -55,7 +77,7 @@ def notify_customer_of_admin_reply(message_id: int) -> None:
 
     user = conversation.customer.user
     title = 'BeFood Support'
-    body = 'আপনার message এর reply এসেছে'
+    body = message_preview(message.body)
     data = {
         'type': SUPPORT_TYPE,
         'screen': SUPPORT_SCREEN,
@@ -104,7 +126,7 @@ def notify_admins_of_customer_message(message_id: int) -> None:
         return
 
     name, identifier = _customer_display(message)
-    preview = message.body if len(message.body) <= 200 else f'{message.body[:197]}...'
+    preview = message_preview(message.body)
     subject = f'[BeFood Support] New message from {name}'
     body = (
         f'Customer: {name}\n'
@@ -130,11 +152,23 @@ def notify_admins_of_customer_message(message_id: int) -> None:
 
 def schedule_offline_notifications(message: SupportMessage) -> None:
     message_id = message.pk
+    sender_type = message.sender_type
+    is_auto_reply = bool(getattr(message, 'is_auto_reply', False))
+    origin = getattr(message, 'message_origin', '') or ''
 
     def _run():
-        if message.sender_type == SupportMessage.SenderType.ADMIN:
+        if sender_type == SupportMessage.SenderType.ADMIN:
             notify_customer_of_admin_reply(message_id)
-        elif message.sender_type == SupportMessage.SenderType.CUSTOMER:
+        elif sender_type == SupportMessage.SenderType.SYSTEM and (
+            is_auto_reply
+            or origin
+            in (
+                SupportMessage.MessageOrigin.HOURS_AUTO,
+                SupportMessage.MessageOrigin.FAQ,
+            )
+        ):
+            notify_customer_of_admin_reply(message_id)
+        elif sender_type == SupportMessage.SenderType.CUSTOMER:
             notify_admins_of_customer_message(message_id)
 
     transaction.on_commit(_run)

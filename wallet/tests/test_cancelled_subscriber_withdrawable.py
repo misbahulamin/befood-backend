@@ -21,6 +21,7 @@ from orders.services.subscription_service import cancel_subscription, subscribe_
 from orders.tests.test_meal_delivery_wallet_payment import ensure_priced_delivery_slot
 from user_management.models import CustomerProfile
 from wallet.services.funding import request_withdraw
+from wallet.tests.withdraw_helpers import request_test_withdraw
 from wallet.services.ledger import InsufficientFundsError, credit_wallet, get_or_create_wallet
 from wallet.services.withdrawable import compute_maximum_withdrawable
 
@@ -146,8 +147,8 @@ class CancelledSubscriberWithdrawableTests(TestCase):
             cancel_subscription(self.subscription, now=now)
             self.wallet.refresh_from_db()
             with self.assertRaises(InsufficientFundsError):
-                request_withdraw(self.profile, Decimal('220.01'))
-            _, txn, _ = request_withdraw(self.profile, Decimal('220.00'))
+                request_test_withdraw(self.profile, Decimal('220.01'))
+            _, txn, _ = request_test_withdraw(self.profile, Decimal('220.00'))
             self.assertEqual(txn.amount, Decimal('220.00'))
             self.wallet.refresh_from_db()
             self.assertEqual(self.wallet.recharge_balance, Decimal('80.00'))

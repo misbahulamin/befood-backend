@@ -6,6 +6,8 @@
 
 Auth header after login: `Authorization: Token <token>`
 
+Browser / Chrome clients also receive a Django session cookie on successful login (email, phone OTP verify, Google, Facebook). Flutter should keep using the Token header. See [browser-session-auth.md](./browser-session-auth.md).
+
 ## Unified login / register UX
 
 ```text

@@ -130,8 +130,14 @@ class CustomerAuthTests(TestCase):
 
     def test_resend_verification_works_for_pending(self):
         self.register_customer()
-        response = self.client.post(self.resend_url, {'email': 'customer@example.com'}, format='json')
+        with override_settings(AUTH_OTP_RESEND_COOLDOWN_SECONDS=0):
+            response = self.client.post(
+                self.resend_url,
+                {'email': 'customer@example.com'},
+                format='json',
+            )
         self.assertEqual(response.status_code, 200)
+        self.assertIn('sent again', response.data['message'])
 
     def test_already_verified_user_gets_proper_resend_response(self):
         self.register_customer()

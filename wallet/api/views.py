@@ -28,13 +28,17 @@ from wallet.services.ledger import (
     get_or_create_wallet,
 )
 
+from wallet.api.withdrawal_serializers import WithdrawRequestSerializer
+from wallet.services.withdrawal_accounts import WithdrawalAccountError
+from wallet.services.withdrawal_charges import WithdrawalChargeError
+from wallet.services.withdrawal_settings import WithdrawalSettingsError
+
 from .serializers import (
     FundingRejectSerializer,
     FundingResponseSerializer,
     RechargeRequestSerializer,
     WalletSerializer,
     WalletTransactionSerializer,
-    WithdrawRequestSerializer,
 )
 
 
@@ -70,6 +74,19 @@ def _funding_error_response(exc):
         return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
     if isinstance(exc, (InvalidAmountError, InsufficientFundsError, WalletFrozenError)):
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if isinstance(
+        exc,
+        (WithdrawalAccountError, WithdrawalChargeError, WithdrawalSettingsError),
+    ):
+        return Response(
+            {
+                'success': False,
+                'message': str(exc),
+                'errors': getattr(exc, 'message_dict', {'detail': [str(exc)]}),
+                'error_code': getattr(exc, 'code', 'INVALID_WITHDRAWAL'),
+            },
+            status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
     if isinstance(exc, ManualFundingDisabledError):
         return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
     if isinstance(exc, PendingTransactionError):
@@ -265,12 +282,12 @@ class WalletWithdrawView(APIView):
         tags=['Customer Wallet'],
         summary='Submit wallet withdraw request (manual verification)',
         description=(
-            'Creates a pending withdraw with method=manual and immediately reserves '
-            '(debits) recharge_balance only. Amount must not exceed '
-            'max(0, recharge_balance - meal_stop_threshold). '
-            'Admin Wallet custody is debited as type customer_withdraw only on approve. '
-            'Reject restores the reservation. Commission balance is never withdrawn. '
-            'Phone-verified customers may submit without email verification.'
+            'Creates a pending withdraw for an enabled payout method with account '
+            'details, computes charge/net snapshot, and immediately reserves (debits) '
+            'gross amount from recharge_balance only. Amount must not exceed '
+            'subscription-aware maximum withdrawable. Admin Wallet custody is debited '
+            'by net payout only on approve. Reject restores the gross reservation. '
+            'Commission balance is never withdrawn. Amount-only payloads are rejected.'
         ),
         request=WithdrawRequestSerializer,
         parameters=[
@@ -297,11 +314,21 @@ class WalletWithdrawView(APIView):
                 )
             ),
             409: OpenApiResponse(description='Idempotency key conflict'),
+            422: OpenApiResponse(
+                description='Method/account/charge validation failed'
+            ),
         },
         examples=[
             OpenApiExample(
-                'Withdraw 500',
-                value={'amount': '500.00'},
+                'Withdraw 500 via bKash',
+                value={
+                    'amount': '500.00',
+                    'method': 'bkash',
+                    'payout_account': {
+                        'account_number': '01712345678',
+                        'confirm_account_number': '01712345678',
+                    },
+                },
                 request_only=True,
             ),
         ],
@@ -320,6 +347,8 @@ class WalletWithdrawView(APIView):
             wallet, txn, _created = request_withdraw(
                 profile,
                 serializer.validated_data['amount'],
+                method=serializer.validated_data['method'],
+                payout_account=serializer.validated_data['payout_account'],
                 note=serializer.validated_data.get('note') or '',
                 idempotency_key=idempotency_key,
             )
@@ -330,6 +359,9 @@ class WalletWithdrawView(APIView):
             WalletFrozenError,
             ManualFundingDisabledError,
             PlatformFloatError,
+            WithdrawalAccountError,
+            WithdrawalChargeError,
+            WithdrawalSettingsError,
         ) as exc:
             return _funding_error_response(exc)
 

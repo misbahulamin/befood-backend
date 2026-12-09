@@ -5,7 +5,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -779,10 +779,15 @@ class MealOrderViewSet(
 
 
 class MealOffSettingsView(APIView):
-    permission_classes = [IsVerifiedAdmin]
+    """Public GET of lunch/dinner OFF deadlines; admin-only PATCH."""
+
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [AllowAny()]
+        return [IsVerifiedAdmin()]
 
     @extend_schema(
-        tags=['Admin Order Management'],
+        tags=['Orders'],
         summary='Get meal-off deadline settings',
         responses={200: MealOffSettingsSerializer},
     )
@@ -821,9 +826,11 @@ class OrderWalletSettingsView(APIView):
         description=(
             'Returns wallet thresholds (BDT): subscription minimum, low-balance reminder, '
             'meal-stop, minimum recharge, guest meal box price, guest meal monthly limit, '
-            'Test Meal box price, and Test Meal lifetime quota. '
+            'Test Meal box price, Test Meal lifetime quota, and max_meal_block_days '
+            '(inclusive business days before automatic long-block cancellation). '
             'Subscription eligibility uses min_wallet_balance_to_order only (inclusive). '
-            'Reminder and meal-stop drive twice-daily automation.'
+            'Reminder and meal-stop drive twice-daily automation. '
+            'max_meal_block_days is not part of the monetary threshold ordering rule.'
         ),
         responses={
             200: OrderWalletSettingsSerializer,
@@ -841,6 +848,7 @@ class OrderWalletSettingsView(APIView):
                     'guest_meal_monthly_limit': 10,
                     'test_meal_box_price': '10.00',
                     'test_meal_lifetime_quota': 2,
+                    'max_meal_block_days': 45,
                     'updated_at': '2026-07-29T10:00:00Z',
                 },
                 response_only=True,
@@ -857,7 +865,8 @@ class OrderWalletSettingsView(APIView):
         description=(
             'Partially update wallet thresholds. Amounts must be >= 0 with at most 2 decimal '
             'places. Merged result must satisfy: subscription minimum > low balance reminder '
-            '> meal stop ≥ 0.'
+            '> meal stop ≥ 0. max_meal_block_days must be an integer ≥ 1 and is not part of '
+            'the monetary ordering check.'
         ),
         request=OrderWalletSettingsSerializer,
         responses={
@@ -878,6 +887,11 @@ class OrderWalletSettingsView(APIView):
                     'low_balance_reminder_threshold': '300.00',
                     'meal_stop_threshold': '200.00',
                 },
+                request_only=True,
+            ),
+            OpenApiExample(
+                'Update max meal-block days only',
+                value={'max_meal_block_days': 30},
                 request_only=True,
             ),
             OpenApiExample(
@@ -916,6 +930,7 @@ class OrderWalletSettingsView(APIView):
             test_meal_lifetime_quota=serializer.validated_data.get(
                 'test_meal_lifetime_quota'
             ),
+            max_meal_block_days=serializer.validated_data.get('max_meal_block_days'),
         )
         return Response(OrderWalletSettingsSerializer(updated).data)
 

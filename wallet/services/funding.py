@@ -83,6 +83,7 @@ def _fingerprint_matches(
     amount: Decimal,
     method: str,
     external_ref: str,
+    account_fp: str = '',
 ) -> bool:
     if existing.type != txn_type:
         return False
@@ -90,8 +91,13 @@ def _fingerprint_matches(
         return False
     if txn_type == WalletTransaction.Type.RECHARGE:
         return existing.method == method and existing.external_ref == external_ref
-    # Withdraw fingerprint: type + amount (method always manual, ref empty).
-    return True
+    # Withdraw fingerprint: type + amount + method + account identity.
+    if existing.method != method:
+        return False
+    existing_fp = ''
+    if isinstance(existing.metadata, dict):
+        existing_fp = existing.metadata.get('payout_account_fingerprint') or ''
+    return existing_fp == (account_fp or '')
 
 
 def _lookup_idempotent(
@@ -102,6 +108,7 @@ def _lookup_idempotent(
     amount: Decimal,
     method: str,
     external_ref: str,
+    account_fp: str = '',
 ) -> Optional[WalletTransaction]:
     if not idempotency_key:
         return None
@@ -118,6 +125,7 @@ def _lookup_idempotent(
         amount=amount,
         method=method,
         external_ref=external_ref,
+        account_fp=account_fp,
     ):
         raise IdempotencyConflictError(
             'Idempotency key was already used with a different funding payload.'
@@ -186,6 +194,34 @@ def _schedule_customer_recharge_approved_notification(txn_id: int) -> None:
         except Exception:
             logger.exception(
                 'Failed customer recharge-approved notification for txn_id=%s',
+                txn_id,
+            )
+
+    transaction.on_commit(_send)
+
+
+def _schedule_customer_withdraw_resolved_notification(
+    txn_id: int,
+    *,
+    outcome: str,
+) -> None:
+    """Schedule customer withdraw approve/reject push after commit; never raise."""
+
+    def _send():
+        try:
+            from wallet.services.funding_customer_notifications import (
+                notify_customer_withdraw_approved,
+                notify_customer_withdraw_rejected,
+            )
+
+            if outcome == 'approved':
+                notify_customer_withdraw_approved(txn_id)
+            else:
+                notify_customer_withdraw_rejected(txn_id)
+        except Exception:
+            logger.exception(
+                'Failed customer withdraw-%s notification for txn_id=%s',
+                outcome,
                 txn_id,
             )
 
@@ -290,20 +326,40 @@ def request_withdraw(
     customer_profile,
     amount,
     *,
+    method: str,
+    payout_account: Optional[dict] = None,
     note: str = '',
     idempotency_key: Optional[str] = None,
 ) -> tuple[Wallet, WalletTransaction, bool]:
     """
-    Create a pending withdraw and immediately reserve (debit) spendable balance.
+    Create a pending withdraw and immediately reserve (debit) gross amount.
+
+    Requires an enabled payout method and validated account details.
+    Stores charge, net payout, and immutable fee snapshot on the transaction.
 
     Returns (wallet, txn, created).
     """
+    from wallet.services.withdrawal_accounts import (
+        account_fingerprint,
+        validate_payout_account,
+    )
+    from wallet.services.withdrawal_charges import calculate_withdrawal_charge
+    from wallet.services.withdrawal_settings import get_withdrawal_method_settings
+
     if not _manual_funding_enabled():
         raise ManualFundingDisabledError('Manual wallet funding is currently disabled.')
 
     amount = validate_amount(amount)
-    method = WalletTransaction.Method.MANUAL
+    method_settings = get_withdrawal_method_settings(method)
+    normalized_account = validate_payout_account(
+        method_settings.method,
+        payout_account,
+        settings_obj=method_settings,
+    )
+    charge_result = calculate_withdrawal_charge(amount, method_settings)
+    account_fp = account_fingerprint(method_settings.method, normalized_account)
     external_ref = ''
+    method = method_settings.method
 
     wallet = get_or_create_wallet(customer_profile)
     locked = Wallet.objects.select_for_update().get(pk=wallet.pk)
@@ -315,6 +371,7 @@ def request_withdraw(
         amount=amount,
         method=method,
         external_ref=external_ref,
+        account_fp=account_fp,
     )
     if existing is not None:
         locked.refresh_from_db()
@@ -350,7 +407,7 @@ def request_withdraw(
         raise InsufficientFundsError(detail)
 
     sid = transaction.savepoint()
-    # Recharge-only: commission_balance is never withdrawn.
+    # Recharge-only: commission_balance is never withdrawn. Gross reserved.
     _apply_debit(locked, amount, STRATEGY_RECHARGE_ONLY)
     locked.save(
         update_fields=[
@@ -361,6 +418,14 @@ def request_withdraw(
         ]
     )
     snap = _snapshot_after(locked)
+    metadata = {
+        'payout_account_fingerprint': account_fp,
+        'withdrawal': {
+            'gross_amount': f'{charge_result.gross_amount:.2f}',
+            'withdrawal_charge': f'{charge_result.withdrawal_charge:.2f}',
+            'net_payout_amount': f'{charge_result.net_payout_amount:.2f}',
+        },
+    }
 
     try:
         txn = WalletTransaction.objects.create(
@@ -376,6 +441,11 @@ def request_withdraw(
             external_ref=external_ref,
             idempotency_key=idempotency_key or None,
             note=note or '',
+            metadata=metadata,
+            withdrawal_charge=charge_result.withdrawal_charge,
+            net_payout_amount=charge_result.net_payout_amount,
+            payout_account=normalized_account,
+            charge_config_snapshot=charge_result.snapshot,
         )
     except IntegrityError as exc:
         transaction.savepoint_rollback(sid)
@@ -396,6 +466,7 @@ def request_withdraw(
                     amount=amount,
                     method=method,
                     external_ref=external_ref,
+                    account_fp=account_fp,
                 ):
                     raise IdempotencyConflictError(
                         'Idempotency key was already used with a different funding payload.'
@@ -466,6 +537,15 @@ def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
     _sync_admin_wallet_recharge(locked_txn)
     # Same spendable balance / threshold math as cron via shared helper.
     locked_txn.meal_service_restored = maybe_resume_after_wallet_credit(wallet.customer)
+    try:
+        from wallet.services.monthly_delivery_fee_billing import (
+            schedule_pending_billing_retries_after_recharge,
+        )
+
+        schedule_pending_billing_retries_after_recharge(wallet.customer)
+    except Exception:
+        # Recharge must succeed even if billing retry scheduling fails.
+        pass
     _schedule_customer_recharge_approved_notification(locked_txn.pk)
     return locked_txn
 
@@ -504,9 +584,15 @@ def reject_recharge(
 
 
 @transaction.atomic
-def approve_withdraw(txn: WalletTransaction, *, reviewed_by) -> WalletTransaction:
+def approve_withdraw(
+    txn: WalletTransaction,
+    *,
+    reviewed_by,
+    external_ref: str = '',
+    admin_note: str = '',
+) -> WalletTransaction:
     """
-    Finalize pending withdraw and debit Admin Wallet custody.
+    Finalize pending withdraw and debit Admin Wallet custody by **net payout**.
 
     Float shortfall raises PlatformFloatError and leaves the request pending
     with review fields untouched (full rollback of this atomic block).
@@ -519,28 +605,40 @@ def approve_withdraw(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
 
     Wallet.objects.select_for_update().get(pk=locked_txn.wallet_id)
 
-    # Custody sync first while still pending conceptually ÔÇö if it fails, rollback.
-    # Mark completed only after custody succeeds so float shortfall is non-mutating.
+    # Mark completed then custody-sync; float shortfall rolls back the atomic block.
     now = timezone.now()
     locked_txn.status = WalletTransaction.Status.COMPLETED
     locked_txn.reviewed_by = reviewed_by
     locked_txn.reviewed_at = now
     locked_txn.rejection_reason = ''
-    locked_txn.save(
-        update_fields=[
-            'status',
-            'reviewed_by',
-            'reviewed_at',
-            'rejection_reason',
-            'updated_at',
-        ]
-    )
+    ref = (external_ref or '').strip()[:255]
+    if ref:
+        locked_txn.external_ref = ref
+    note = (admin_note or '').strip()[:500]
+    if note:
+        locked_txn.admin_note = note
+    update_fields = [
+        'status',
+        'reviewed_by',
+        'reviewed_at',
+        'rejection_reason',
+        'updated_at',
+    ]
+    if ref:
+        update_fields.append('external_ref')
+    if note:
+        update_fields.append('admin_note')
+    locked_txn.save(update_fields=update_fields)
     try:
         _sync_admin_wallet_withdraw(locked_txn)
     except PlatformFloatError:
         # Full atomic rollback restores pending + untouched review fields.
         raise
 
+    _schedule_customer_withdraw_resolved_notification(
+        locked_txn.pk,
+        outcome='approved',
+    )
     return locked_txn
 
 
@@ -600,4 +698,8 @@ def reject_withdraw(
     )
     # Same spendable balance / threshold math as recharge approve via shared helper.
     locked_txn.meal_service_restored = maybe_resume_after_wallet_credit(wallet.customer)
+    _schedule_customer_withdraw_resolved_notification(
+        locked_txn.pk,
+        outcome='rejected',
+    )
     return locked_txn

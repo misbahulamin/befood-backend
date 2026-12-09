@@ -1,5 +1,9 @@
+import logging
+
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+
+logger = logging.getLogger(__name__)
 
 ADMIN_INBOX_GROUP = 'support.admin.inbox'
 
@@ -9,6 +13,14 @@ def conversation_group_name(conversation_public_id) -> str:
 
 
 def serialize_message(message) -> dict:
+    faq_question = getattr(message, 'faq_question', None)
+    faq_public_id = None
+    if faq_question is not None:
+        faq_public_id = str(faq_question.public_id)
+    elif getattr(message, 'faq_question_id', None):
+        # FK id present but related object not loaded / soft-deleted row cleared.
+        faq_public_id = None
+
     return {
         'public_id': str(message.public_id),
         'conversation_public_id': str(message.conversation.public_id),
@@ -17,6 +29,9 @@ def serialize_message(message) -> dict:
         'body': message.body,
         'is_read_by_customer': message.is_read_by_customer,
         'is_read_by_admin': message.is_read_by_admin,
+        'is_auto_reply': bool(getattr(message, 'is_auto_reply', False)),
+        'message_origin': getattr(message, 'message_origin', 'human') or 'human',
+        'faq_question_public_id': faq_public_id,
         'created_at': message.created_at.isoformat(),
     }
 
@@ -46,11 +61,24 @@ def serialize_conversation_summary(conversation) -> dict:
     }
 
 
-def broadcast_to_conversation(conversation_public_id, event_type: str, payload: dict) -> None:
+def _safe_group_send(group: str, message: dict) -> None:
+    """Best-effort channel fan-out; never raise into persistence success paths."""
     channel_layer = get_channel_layer()
     if channel_layer is None:
         return
-    async_to_sync(channel_layer.group_send)(
+    try:
+        async_to_sync(channel_layer.group_send)(group, message)
+    except Exception:
+        logger.warning(
+            'Support channel broadcast failed group=%s event_type=%s',
+            group,
+            message.get('event_type'),
+            exc_info=True,
+        )
+
+
+def broadcast_to_conversation(conversation_public_id, event_type: str, payload: dict) -> None:
+    _safe_group_send(
         conversation_group_name(conversation_public_id),
         {
             'type': 'support.event',
@@ -61,10 +89,7 @@ def broadcast_to_conversation(conversation_public_id, event_type: str, payload: 
 
 
 def broadcast_admin_inbox(event_type: str, payload: dict) -> None:
-    channel_layer = get_channel_layer()
-    if channel_layer is None:
-        return
-    async_to_sync(channel_layer.group_send)(
+    _safe_group_send(
         ADMIN_INBOX_GROUP,
         {
             'type': 'support.event',

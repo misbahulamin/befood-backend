@@ -47,10 +47,16 @@ HTTP approve success does **not** depend on SMTP or FCM.
 | `invoice_number` | `"INV-WR-…"` |
 | `approved_at` | ISO local timestamp |
 
-Title: `Wallet recharge approved`  
-Body example: `Your wallet recharge of ৳1000.00 has been approved successfully. Your updated balance is ৳1500.00.`
+Title: `Wallet Credited Successfully`  
+Body (EN primary + BN companion, delivery-fee bilingual style):
 
-Currency uses **৳** (same as wallet low-balance / meal-stop emails).
+```text
+BDT 1000.00 has been credited to your BeFood account. Available Balance: BDT 1500.00.
+
+BDT 1000.00 আপনার BeFood অ্যাকাউন্টে জমা হয়েছে। উপলব্ধ ব্যালেন্স: BDT 1500.00।
+```
+
+Currency uses **BDT** in customer push/inbox copy (invoice email may still show ৳).
 
 No device tokens → push skipped (logged). FCM errors → logged; approval kept.
 

@@ -21,6 +21,7 @@ from user_management.api.admin_customer_serializers import (
     AdminCustomerWalletTransactionSerializer,
     CustomerAdminNoteCreateSerializer,
     CustomerAdminNoteSerializer,
+    CustomerAdminNoteUpdateSerializer,
 )
 from user_management.api.delivery_serializers import (
     CustomerDeliveryPlaceSerializer,
@@ -45,6 +46,7 @@ from user_management.services.admin_customer import (
     customer_wallet_transactions_queryset,
 )
 from user_management.services.admin_customer_analytics import build_customer_analytics
+from user_management.services.admin_customer_notes import update_customer_admin_note
 from wallet.api.delivery_fee_serializers import (
     DeliveryFeeChargeSerializer,
     DeliveryFeeContextSerializer,
@@ -647,7 +649,7 @@ class AdminCustomerViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vie
         if request.method.lower() == 'get':
             queryset = CustomerAdminNote.objects.filter(
                 customer=customer,
-            ).select_related('created_by')
+            ).select_related('created_by', 'updated_by')
             page = self.paginate_queryset(queryset)
             serializer = CustomerAdminNoteSerializer(page, many=True)
             return self.get_paginated_response(serializer.data)
@@ -663,6 +665,52 @@ class AdminCustomerViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vie
             CustomerAdminNoteSerializer(note).data,
             status=status.HTTP_201_CREATED,
         )
+
+    @extend_schema(
+        tags=['Admin Customers'],
+        summary='Update one admin CRM note in place',
+        request=CustomerAdminNoteUpdateSerializer,
+        responses={
+            200: CustomerAdminNoteSerializer,
+            400: OpenApiResponse(description='Validation error'),
+            404: OpenApiResponse(
+                description=(
+                    'Customer not found (ViewSet object 404) or note not found '
+                    '(`detail`: "Note not found.")'
+                )
+            ),
+        },
+    )
+    @action(
+        detail=True,
+        methods=['patch'],
+        url_path=r'notes/(?P<note_public_id>[^/.]+)',
+    )
+    def note_detail(self, request, public_id=None, note_public_id=None):
+        customer = self.get_object()
+        try:
+            note = CustomerAdminNote.objects.select_related(
+                'created_by',
+                'updated_by',
+            ).get(customer=customer, public_id=note_public_id)
+        except CustomerAdminNote.DoesNotExist:
+            return Response(
+                {'detail': 'Note not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = CustomerAdminNoteUpdateSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        note = update_customer_admin_note(
+            note,
+            body=serializer.validated_data['body'],
+            actor=request.user,
+        )
+        note = CustomerAdminNote.objects.select_related(
+            'created_by',
+            'updated_by',
+        ).get(pk=note.pk)
+        return Response(CustomerAdminNoteSerializer(note).data)
 
     @extend_schema(
         tags=['Admin Customers'],

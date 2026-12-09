@@ -142,6 +142,40 @@ class CustomerSubscription(PublicIdMixin, models.Model):
         default=1,
         help_text='Canonical person/serving quantity for this subscription (min 1).',
     )
+
+    class DeliveryFeeMethod(models.TextChoices):
+        PER_MEAL = 'per_meal', 'Per meal'
+        MONTHLY = 'monthly', 'Monthly'
+
+    delivery_fee_method = models.CharField(
+        max_length=20,
+        choices=DeliveryFeeMethod.choices,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=(
+            'Subscription-bound delivery fee method. Blank = legacy/unset '
+            '(never auto-billed until assigned).'
+        ),
+    )
+    delivery_fee_amount_snapshot = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Quoted fee amount snapshotted at subscribe/modify time (BDT).',
+    )
+    delivery_fee_rule_code_snapshot = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text='Pricing rule code snapshotted at subscribe/modify time.',
+    )
+    delivery_fee_pricing_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='Full pricing inputs/outputs snapshotted at subscribe/modify time.',
+    )
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
@@ -715,6 +749,14 @@ class OrderWalletSettings(models.Model):
         validators=[MinValueValidator(1)],
         help_text='Maximum accepted Test Meal orders per customer lifetime.',
     )
+    max_meal_block_days = models.PositiveIntegerField(
+        default=45,
+        validators=[MinValueValidator(1)],
+        help_text=(
+            'Maximum inclusive business days a customer may remain on a '
+            'low-balance meal block before automatic subscription cancellation.'
+        ),
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -1107,4 +1149,100 @@ class MealDemandSnapshot(models.Model):
         return (
             f'Demand {self.service_date} {self.meal_period} '
             f'package={self.package_id} final={self.final_cooking_count}'
+        )
+
+
+class LongMealBlockCancelRun(models.Model):
+    """Ledger for one long meal-block auto-cancel pass per target business date."""
+
+    class Status(models.TextChoices):
+        RUNNING = 'running', 'Running'
+        COMPLETED = 'completed', 'Completed'
+        FAILED = 'failed', 'Failed'
+
+    class EmailState(models.TextChoices):
+        NOT_REQUIRED = 'not_required', 'Not required'
+        PENDING = 'pending', 'Pending'
+        SENT = 'sent', 'Sent'
+
+    target_date = models.DateField(
+        unique=True,
+        help_text='Business date (meal-off timezone) this pass covers.',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.RUNNING,
+        db_index=True,
+    )
+    cancelled_count = models.PositiveIntegerField(default=0)
+    due_count = models.PositiveIntegerField(default=0)
+    manual_review_count = models.PositiveIntegerField(default=0)
+    email_state = models.CharField(
+        max_length=20,
+        choices=EmailState.choices,
+        default=EmailState.PENDING,
+    )
+    error_text = models.TextField(blank=True, default='')
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-target_date']
+        verbose_name = 'Long meal-block cancel run'
+        verbose_name_plural = 'Long meal-block cancel runs'
+
+    def __str__(self):
+        return (
+            f'LongMealBlockCancelRun {self.target_date} '
+            f'status={self.status} email={self.email_state}'
+        )
+
+
+class AutoMealSkipRun(models.Model):
+    """Ledger for one automatic low-balance meal-skip pass per service date + period."""
+
+    class Status(models.TextChoices):
+        RUNNING = 'running', 'Running'
+        COMPLETED = 'completed', 'Completed'
+        FAILED = 'failed', 'Failed'
+
+    service_date = models.DateField(
+        help_text='Business service date (meal-off timezone) this pass covers.',
+    )
+    meal_period = models.CharField(
+        max_length=10,
+        choices=OrderDelivery.MealPeriod.choices,
+        help_text='lunch or dinner period for this pass.',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.RUNNING,
+        db_index=True,
+    )
+    checked_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)
+    error_count = models.PositiveIntegerField(default=0)
+    error_text = models.TextField(blank=True, default='')
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-service_date', 'meal_period']
+        verbose_name = 'Auto meal-skip run'
+        verbose_name_plural = 'Auto meal-skip runs'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['service_date', 'meal_period'],
+                name='unique_auto_meal_skip_run_date_period',
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f'AutoMealSkipRun {self.service_date} {self.meal_period} '
+            f'status={self.status}'
         )

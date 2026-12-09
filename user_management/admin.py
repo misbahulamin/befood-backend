@@ -7,6 +7,8 @@ from .models import (
     AdminProfile,
     AuthSession,
     CustomerAddress,
+    CustomerAdminNote,
+    CustomerAdminNoteRevision,
     CustomerAuthOTP,
     CustomerDeliveryPlace,
     CustomerLocationPreference,
@@ -88,6 +90,65 @@ class CustomerProfileAdmin(admin.ModelAdmin):
         'meal_service_blocked_at',
         'last_low_balance_reminder_on',
     )
+
+
+@admin.register(CustomerAdminNote)
+class CustomerAdminNoteAdmin(admin.ModelAdmin):
+    list_display = (
+        'public_id',
+        'customer',
+        'created_by',
+        'created_at',
+        'updated_by',
+        'updated_at',
+    )
+    search_fields = (
+        'public_id',
+        'body',
+        'customer__user__email',
+        'customer__phone',
+    )
+    list_filter = ('created_at', 'updated_at')
+    readonly_fields = (
+        'public_id',
+        'customer',
+        'body',
+        'created_by',
+        'created_at',
+        'updated_by',
+        'updated_at',
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CustomerAdminNoteRevision)
+class CustomerAdminNoteRevisionAdmin(admin.ModelAdmin):
+    list_display = ('id', 'note', 'edited_by', 'edited_at')
+    search_fields = (
+        'body',
+        'note__public_id',
+        'note__customer__user__email',
+        'edited_by__email',
+    )
+    list_filter = ('edited_at',)
+    readonly_fields = ('note', 'body', 'edited_by', 'edited_at')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(CustomerAddress)

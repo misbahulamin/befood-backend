@@ -413,18 +413,23 @@ def build_active_subscription_payload(
     fee_summary = None
     try:
         from wallet.services.subscription_delivery_fee import (
-            calculate_subscription_delivery_fee,
+            estimate_fee_for_customer,
             format_fee_summary,
         )
 
         meal = getattr(subscription, 'meal', None)
+        method = getattr(subscription, 'delivery_fee_method', None) or 'monthly'
         fee_summary = format_fee_summary(
-            calculate_subscription_delivery_fee(
-                subscription.meal_period_snapshot,
-                getattr(subscription, 'quantity', 1) or 1,
+            estimate_fee_for_customer(
+                meal_preference=subscription.meal_period_snapshot,
+                quantity=getattr(subscription, 'quantity', 1) or 1,
+                customer=customer,
                 is_free_delivery=bool(
                     meal and getattr(meal, 'is_free_delivery', False)
                 ),
+                delivery_fee_method=method
+                if method in ('per_meal', 'monthly')
+                else 'monthly',
             )
         )
     except Exception:
@@ -435,6 +440,12 @@ def build_active_subscription_payload(
         'meal_public_id': str(subscription.meal.public_id) if subscription.meal_id else None,
         'meal_period_snapshot': subscription.meal_period_snapshot,
         'quantity': getattr(subscription, 'quantity', 1) or 1,
+        'delivery_fee_method': getattr(subscription, 'delivery_fee_method', None),
+        'delivery_fee_amount_snapshot': (
+            f'{subscription.delivery_fee_amount_snapshot:.2f}'
+            if getattr(subscription, 'delivery_fee_amount_snapshot', None) is not None
+            else None
+        ),
         'monthly_delivery_fee': fee_summary['monthly_delivery_fee'] if fee_summary else None,
         'fee_rule_code': fee_summary['fee_rule_code'] if fee_summary else None,
         'status': subscription.status,

@@ -15,6 +15,7 @@ Each customer has **one permanent Support Conversation** (inbox).
 
 - Customer sends text messages from the mobile app.
 - Admin replies from the web Support Inbox.
+- Admin can also **start** the thread first (welcome, order follow-up) with `POST .../conversations/start/`. The customer still has exactly one conversation.
 - Messages are saved forever (no delete API).
 - **REST** loads history (and works as fallback send).
 - **WebSocket** delivers messages, typing, and online status instantly (no page refresh).
@@ -49,9 +50,10 @@ HTTPS/WSS only in production. Do not log the full token.
 
 | Step | Method | Path | Why |
 |------|--------|------|-----|
-| 1 | `GET` | `/api/v1/support/inbox/` | Load conversation + paginated history; marks customer-side messages read |
-| 2 | `POST` | `/api/v1/support/messages/` | Fallback send if WebSocket is down |
-| 3 | `WS` | `/ws/support/{conversation_public_id}/` | Live send/receive, typing, presence |
+| 1 | `GET` | `/api/v1/support/unread/` | Chat-button badge only. Does **not** mark messages read |
+| 2 | `GET` | `/api/v1/support/inbox/` | Open chat: history + marks customer-side messages read |
+| 3 | `POST` | `/api/v1/support/messages/` | Fallback send if WebSocket is down |
+| 4 | `WS` | `/ws/support/{conversation_public_id}/` | Live send/receive, typing, presence |
 
 ### Admin (web panel)
 
@@ -61,15 +63,21 @@ HTTPS/WSS only in production. Do not log the full token.
 | 2 | `GET` | `/api/v1/web/support/conversations/{public_id}/` | Open chat + history; clears admin unread |
 | 3 | `POST` | `/api/v1/web/support/conversations/{public_id}/reply/` | REST reply fallback |
 | 4 | `PATCH` | `/api/v1/web/support/conversations/{public_id}/status/` | Set `open` / `closed` / `archived` |
-| 5 | `WS` | `/ws/support/{conversation_public_id}/` | Live chat for selected thread |
+| 5 | `POST` | `/api/v1/web/support/conversations/start/` | Start or resume the customer's single thread (optional first message) |
+| 6 | `WS` | `/ws/support/{conversation_public_id}/` | Live chat for selected thread |
 
 ---
 
 ## 4. Recommended mobile workflow
 
 ```text
+App shell (Chat button, any screen)
+  → GET /api/v1/support/unread/
+  → Show customer_unread_count on the Chat button
+  → Do NOT use the generic notifications-inbox unread count for this badge
+
 App open Support screen
-  → GET /api/v1/support/inbox/
+  → GET /api/v1/support/inbox/   (this zeros the badge)
   → Read conversation.public_id
   → Connect WebSocket with token
   → Render messages[] oldest → newest
@@ -77,6 +85,30 @@ App open Support screen
   → Show typing / agent online from WS events
   → On FCM type=support_reply: deep-link to Support screen and refresh
 ```
+
+### 4.0 `GET /api/v1/support/unread/`
+
+**Permission:** authenticated user with `CustomerProfile`.
+
+**Why:** the Chat button needs `customer_unread_count` without opening the thread. `GET /inbox/` marks messages read, so it must not be used for the badge.
+
+**Success `200`**
+
+```json
+{
+  "conversation_public_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "customer_unread_count": 2
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `conversation_public_id` | The customer's single support thread |
+| `customer_unread_count` | Unread admin/system messages. Unchanged by this call |
+
+**Errors:** `401` unauthenticated, `403` no customer profile.
+
+Poll this endpoint (or refresh it when a push arrives) for the Chat button. Never copy the generic notifications icon badge.
 
 ### 4.1 `GET /api/v1/support/inbox/`
 
@@ -131,7 +163,8 @@ App open Support screen
 | `customer_unread_count` | Unread admin/system messages for this customer (cleared on this GET) |
 | `support_agent_online` | Soft signal: any admin currently connected to support |
 | `sender_type` | `customer` \| `admin` \| `system` |
-| `body` | Plain text message |
+| `is_auto_reply` | `true` for delayed auto-reply system messages (optional on older payloads; treat missing as `false`) |
+| `body` | Plain text message (auto-replies store a durable body snapshot) |
 
 **Errors:** `401` unauthenticated, `403` no customer profile.
 
@@ -171,7 +204,7 @@ wss://api.example.com/ws/support/3fa85f64-5717-4562-b3fc-2c963f66afa6/?token=YOU
 **Client → server**
 
 ```json
-{ "type": "message.send", "payload": { "message": "Hello" } }
+{ "type": "message.send", "payload": { "message": "Hello", "client_message_id": "optional-retry-key" } }
 { "type": "typing.start", "payload": {} }
 { "type": "typing.stop", "payload": {} }
 { "type": "message.read", "payload": {} }
@@ -181,6 +214,7 @@ wss://api.example.com/ws/support/3fa85f64-5717-4562-b3fc-2c963f66afa6/?token=YOU
 **Server → client**
 
 ```json
+{ "type": "message.ack", "payload": { "public_id": "…", "sender_type": "customer", "body": "Hello", "created_at": "…" } }
 { "type": "message.receive", "payload": { "public_id": "…", "sender_type": "admin", "body": "…", "created_at": "…" } }
 { "type": "typing.start", "payload": { "role": "admin", "user_id": 12 } }
 { "type": "typing.stop", "payload": { "role": "admin", "user_id": 12 } }
@@ -194,7 +228,8 @@ wss://api.example.com/ws/support/3fa85f64-5717-4562-b3fc-2c963f66afa6/?token=YOU
 
 | Event | UI |
 |-------|-----|
-| `message.receive` | Append bubble; if `sender_type=admin` show as support |
+| `message.ack` | Replace the sender's optimistic bubble with `payload.public_id` |
+| `message.receive` | Append peer bubble; if `sender_type=admin` show as support |
 | `typing.start` (role=admin) | Show “Support is typing…” |
 | `typing.stop` | Hide typing |
 | `presence.online` (role=admin) | Green “Support online” |
@@ -202,16 +237,32 @@ wss://api.example.com/ws/support/3fa85f64-5717-4562-b3fc-2c963f66afa6/?token=YOU
 | Close `4401` | Re-login |
 | Close `4403` / `4404` | Wrong conversation — reload inbox |
 
-Send `presence.ping` every ~30s while the chat screen is open (keeps Redis TTL warm).
+**Presence (online / offline)**
+
+Server TTL is `SUPPORT_PRESENCE_TTL_SECONDS` (default **60** seconds). Send `presence.ping` every **30 seconds** (at most half the TTL) while **any** support socket is open:
+
+- Customer conversation socket: `presence.ping` refreshes that thread.
+- Admin inbox socket `/ws/support/inbox/`: `presence.ping` refreshes global agent presence.
+- Admin conversation socket: `presence.ping` refreshes both agent presence and that thread.
+
+| Client event | Server result |
+|--------------|----------------|
+| Successful connect | Participant is online; peers may get `presence.online` |
+| Reconnect after a drop | Connect again → online again; then `GET` history to fill missed `message.receive` |
+| `presence.ping` before TTL | Stays online |
+| Socket close, auth expiry, or app session end | `presence.offline` to peers; lookups treat the user as offline |
+| No ping until TTL expires | Treated as offline (customer push is no longer skipped) |
+
+Optional REST retry: send header `Idempotency-Key`. Replaying the same key and body returns the original message (`200`). A different body with the same key is `409`. On WebSocket put the same value in `payload.client_message_id` or `payload.idempotency_key`.
 
 ### 4.4 FCM (offline customer)
 
-When admin replies and the customer is **not** on the WebSocket:
+When an admin message is saved — a reply **or** the first message on `POST .../conversations/start/` — and the customer is **not** on that conversation's WebSocket:
 
 | Key | Example |
 |-----|---------|
 | Notification title | `BeFood Support` |
-| Body | `আপনার message এর reply এসেছে` |
+| Body | Preview of the admin message text (truncated to about 200 characters), for replies and the first message on conversation start |
 | `data.type` | `support_reply` |
 | `data.screen` | `support_inbox` |
 | `data.conversation_public_id` | UUID string |
@@ -236,6 +287,16 @@ Open Support Inbox page
   → Send: WS message.send (or POST .../reply/ fallback)
   → On inbox WS conversation.updated: move thread to top of cached list
   → Optional: PATCH .../status/ { "status": "closed" }
+
+Message a customer from the customer list or detail (two-way start)
+  → POST /api/v1/web/support/conversations/start/
+       { "customer_public_id": "<customer public_id>", "message": "optional" }
+  → Open the returned conversation.public_id in the chat pane
+  → Connect per-conversation WS
+  → If a message was included, conversation.updated already moves the thread to the top
+  → If the response has message=null (empty thread), the list hides it until the first send
+       (default list excludes last_message_at = null). Keep the returned public_id and
+       send with the existing reply or WS path — do not create a second thread.
 ```
 
 ### 5.1 UI layout (suggested)
@@ -252,8 +313,19 @@ Open Support Inbox page
 
 - Message history (customer vs admin bubbles)  
 - Typing indicator  
-- Composer  
-- Status dropdown  
+- Composer (see keyboard rules below)  
+- Status dropdown
+
+**Composer keyboard (Support Inbox UI)**
+
+| Key | Behavior |
+|-----|----------|
+| Enter | Send the current draft |
+| Shift+Enter | Insert a newline; do not send |
+| Empty or whitespace-only | Block send. Backend returns `400` |
+| Send already in flight | Ignore further Enter / Send clicks until the in-flight request finishes |
+
+On retry, reuse the same `Idempotency-Key` / `client_message_id` so a double submit does not create two rows. The admin web app is not in this repository; implement these rules in that client. Checklist: `support/docs/frontend/admin-composer-follow-up.md`.  
 
 ### 5.2 `GET /api/v1/web/support/conversations/`
 
@@ -318,7 +390,70 @@ Opening detail **clears admin unread** for that thread.
 
 Allowed: `open`, `closed`, `archived`.
 
-### 5.6 Admin WebSockets
+A later admin start, admin message, or customer reply sets a `closed` or `archived` thread back to `open`. The UI should treat the returned `status` as the source of truth and not keep a stale "closed" chip.
+
+### 5.6 `POST /api/v1/web/support/conversations/start/`
+
+**Permission:** verified admin (`IsVerifiedAdmin`).
+
+**Why:** message a customer before they write first (welcome, order follow-up). One conversation per customer — this call creates it or reuses it.
+
+**Body**
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `customer_public_id` | yes | `CustomerProfile.public_id` from the admin customer list/detail |
+| `message` | no | Admin's first text. `body` is an alias. Omit both to open an empty thread. Whitespace-only is `400`. |
+
+```json
+{ "customer_public_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "message": "Welcome to BeFood" }
+```
+
+**Success `201`** — a new conversation was created (with or without a message):
+
+```json
+{
+  "created": true,
+  "message": {
+    "public_id": "…",
+    "sender_type": "admin",
+    "body": "Welcome to BeFood",
+    "is_read_by_customer": false,
+    "is_read_by_admin": true,
+    "created_at": "2026-09-04T08:00:00+06:00"
+  },
+  "conversation": {
+    "public_id": "…",
+    "status": "open",
+    "last_message": "Welcome to BeFood",
+    "last_message_sender": "admin",
+    "customer_unread_count": 1,
+    "customer_public_id": "…"
+  }
+}
+```
+
+**Success `200`** — the customer already had a conversation. `created` is `false`. `message` is the new admin message, or `null` when the body was omitted. The `conversation.public_id` is the existing thread. If that thread was `closed` or `archived`, `status` is `open`.
+
+**Errors**
+
+| HTTP | When |
+|------|------|
+| `400` | `message` / `body` present but empty or whitespace |
+| `401` | Missing or invalid token |
+| `403` | Authenticated, not a verified admin |
+| `404` | No customer for `customer_public_id` (nothing is created) |
+
+**Client rules**
+
+1. Put a **Message customer** action on the admin customer list and detail. Call start with that row's `public_id`.
+2. On success, open `conversation.public_id` in the chat pane and connect `/ws/support/{public_id}/`.
+3. A start **with** a message broadcasts `message.receive` to the customer and `conversation.updated` (`last_message_sender=admin`) to the admin inbox. Refresh or move that row to the top.
+4. A start **without** a message does not appear in the default list (empty threads stay hidden). Open it from the response `public_id`. The next send uses the existing reply/WS path.
+5. Do not insert a second local thread for the same customer. Reuse `conversation.public_id`.
+6. An offline customer gets the same FCM/inbox alert as an admin reply (`type=support_reply`, `screen=support_inbox`). A push failure does not undo the saved message.
+
+### 5.7 Admin WebSockets
 
 **Inbox-wide (always on while Support Inbox page is open):**
 
@@ -370,10 +505,11 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 ## 7. Message rules (both UIs)
 
 1. Never offer a Delete message button (API does not support it).  
-2. Render `sender_type=system` as system notices if present.  
+2. Render delayed auto-replies (`sender_type=system` and usually `is_auto_reply=true`) as **BeFood-side chat bubbles** (not broken/unknown). Admin UI should label them **Automated**; mobile may show **BeFood Support**. Human `admin` bubbles stay unchanged. See also `support-auto-reply-settings.md`.  
 3. Order messages by `created_at` ascending.  
 4. One conversation per customer — do not create multiple threads in UI.  
-5. Typing is ephemeral — never save as a message bubble.
+5. Typing is ephemeral — never save as a message bubble.  
+6. Offline customer FCM for auto-replies reuses `type=support_reply` / `screen=support_inbox` (same deep link as admin replies).
 
 ---
 
@@ -384,7 +520,7 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 | `401` | Missing/invalid token | Re-login |
 | `403` | Wrong role | Hide feature |
 | `400` / `422` | Validation (empty message, bad filter) | Show field error |
-| `404` | Unknown conversation (admin) | Refresh list |
+| `404` | Unknown conversation or unknown customer on start | Refresh list / re-check the customer |
 | WS `4401` | Auth failed | Re-login, reconnect |
 | WS `4403` | Forbidden conversation | Reload inbox public_id |
 | WS `4404` | Conversation missing | Call GET inbox again |
@@ -396,9 +532,12 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 **Mobile**
 
 - [ ] Token on REST + WS query  
-- [ ] Load inbox before connecting WS  
-- [ ] Prefer WS send; REST fallback  
-- [ ] Handle FCM `support_reply` → open Support  
+- [ ] Chat button badge from `GET /api/v1/support/unread/` only (never the generic notifications badge)  
+- [ ] Load inbox (marks read) before connecting WS  
+- [ ] Prefer WS send; REST fallback; optional idempotency key on retry  
+- [ ] Handle `message.ack` to confirm the sender's own post  
+- [ ] Handle FCM `support_reply` body as the message preview → open Support  
+- [ ] `presence.ping` every 30s; reconnect → online; disconnect → offline  
 - [ ] Typing + online indicators  
 
 **Admin**
@@ -408,8 +547,10 @@ Every successful customer/admin message path (REST and WS) broadcasts this to th
 - [ ] Page-level `/ws/support/inbox/` for list updates  
 - [ ] Detail clears unread  
 - [ ] Live WS for open thread  
+- [ ] Composer: Enter sends, Shift+Enter newline, empty blocked, in-flight duplicate blocked  
 - [ ] Status patch  
 - [ ] Left list move-to-top on `conversation.updated`  
+- [ ] Message customer → `POST .../conversations/start/` → open returned `public_id` (no duplicate thread)  
 
 ---
 

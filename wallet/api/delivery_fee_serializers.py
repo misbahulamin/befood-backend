@@ -56,19 +56,23 @@ class DeliveryFeeChargeSerializer(serializers.Serializer):
 class DeliveryFeePaymentSerializer(serializers.Serializer):
     public_id = serializers.UUIDField()
     customer_public_id = serializers.UUIDField(required=False)
-    amount = serializers.CharField()
+    amount = serializers.CharField(allow_null=True, required=False)
     payment_month = serializers.IntegerField()
     payment_year = serializers.IntegerField()
     period_label = serializers.CharField()
     status = serializers.CharField()
-    reason = serializers.CharField()
+    reason = serializers.CharField(allow_blank=True, required=False)
+    failure_reason = serializers.CharField(allow_null=True, required=False)
     source = serializers.CharField()
+    fee_rule_code = serializers.CharField(allow_null=True, required=False)
+    pricing_snapshot = serializers.DictField(required=False)
+    next_retry_at = serializers.DateTimeField(allow_null=True, required=False)
     deducted_by_admin = serializers.CharField(allow_null=True)
     deducted_by_admin_id = serializers.IntegerField(allow_null=True, required=False)
-    wallet_transaction_public_id = serializers.UUIDField()
+    wallet_transaction_public_id = serializers.UUIDField(allow_null=True, required=False)
     wallet_balance_after = serializers.CharField(allow_null=True, required=False)
     created_at = serializers.DateTimeField()
-    paid_at = serializers.DateTimeField()
+    paid_at = serializers.DateTimeField(allow_null=True, required=False)
 
 
 class DeliveryFeeContextSerializer(serializers.Serializer):
@@ -82,6 +86,14 @@ class DeliveryFeeContextSerializer(serializers.Serializer):
     wallet_status = serializers.CharField()
     wallet_currency = serializers.CharField()
     active_subscription = serializers.DictField(allow_null=True)
+    delivery_fee_method = serializers.CharField(allow_null=True, required=False)
+    sub_location_public_id = serializers.UUIDField(allow_null=True, required=False)
+    next_meal_reserve = serializers.CharField(required=False)
+    current_month_status = serializers.CharField(allow_null=True, required=False)
+    current_month_failure_reason = serializers.CharField(
+        allow_null=True, required=False
+    )
+    current_month_amount = serializers.CharField(allow_null=True, required=False)
     current_month_delivery_fee_paid = serializers.CharField()
     delivery_fee_history = DeliveryFeePaymentSerializer(many=True)
 

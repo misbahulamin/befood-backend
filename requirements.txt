@@ -5,6 +5,7 @@ amqp
 asgiref
 attrs
 billiard
+bleach
 CacheControl
 celery
 certifi

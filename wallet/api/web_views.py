@@ -11,6 +11,7 @@ from wallet.api.serializers import (
     FundingRejectSerializer,
 )
 from wallet.api.views import _funding_error_response
+from wallet.api.withdrawal_serializers import WithdrawApproveSerializer
 from wallet.models import WalletTransaction
 from wallet.services.funding import (
     FundingRequestConflictError,
@@ -120,9 +121,11 @@ class AdminFundingRequestViewSet(
         summary='Approve pending funding request',
         description=(
             'On successful recharge approve, response includes meal_service_restored '
-            '(true when this approve cleared low-balance meal-stop).'
+            '(true when this approve cleared low-balance meal-stop). '
+            'For withdraw approve, optional external_ref and admin_note may be supplied; '
+            'Admin Wallet custody is debited by net payout.'
         ),
-        request=None,
+        request=WithdrawApproveSerializer,
         responses={
             200: AdminFundingRequestSerializer,
             409: OpenApiResponse(
@@ -135,6 +138,8 @@ class AdminFundingRequestViewSet(
     def approve(self, request, public_id=None):
         txn = self.get_object()
         meal_service_restored = False
+        approve_serializer = WithdrawApproveSerializer(data=request.data or {})
+        approve_serializer.is_valid(raise_exception=True)
         try:
             if txn.type == WalletTransaction.Type.RECHARGE:
                 txn = approve_recharge(txn, reviewed_by=request.user)
@@ -142,7 +147,13 @@ class AdminFundingRequestViewSet(
                     getattr(txn, 'meal_service_restored', False)
                 )
             elif txn.type == WalletTransaction.Type.WITHDRAW:
-                txn = approve_withdraw(txn, reviewed_by=request.user)
+                txn = approve_withdraw(
+                    txn,
+                    reviewed_by=request.user,
+                    external_ref=approve_serializer.validated_data.get('external_ref')
+                    or '',
+                    admin_note=approve_serializer.validated_data.get('admin_note') or '',
+                )
             else:
                 return Response(
                     {'detail': 'Unsupported funding type.'},

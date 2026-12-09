@@ -1,15 +1,48 @@
 from __future__ import annotations
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 
 from support.models import SupportConversation
 from user_management.models import CustomerProfile
 from user_management.services.admin_people_search import build_customer_people_q
 
+_TERMINAL_STATUSES = (
+    SupportConversation.Status.CLOSED,
+    SupportConversation.Status.ARCHIVED,
+)
 
-def get_or_create_conversation(customer: CustomerProfile) -> SupportConversation:
-    conversation, _created = SupportConversation.objects.get_or_create(customer=customer)
+
+def get_or_create_conversation(customer: CustomerProfile) -> tuple[SupportConversation, bool]:
+    """Return the customer's single conversation, creating it when missing.
+
+    The ``customer`` one-to-one constraint is the duplicate guard. A concurrent
+    insert can still raise ``IntegrityError``; that path refetches the winner.
+    """
+    try:
+        with transaction.atomic():
+            return SupportConversation.objects.get_or_create(customer=customer)
+    except IntegrityError:
+        conversation = SupportConversation.objects.get(customer=customer)
+        return conversation, False
+
+
+def get_customer_by_public_id(public_id) -> CustomerProfile | None:
+    if not public_id:
+        return None
+    return (
+        CustomerProfile.objects.select_related('user')
+        .filter(public_id=public_id)
+        .first()
+    )
+
+
+def reopen_if_terminal(conversation: SupportConversation) -> SupportConversation:
+    """Set ``status=open`` when the thread is closed or archived."""
+    if conversation.status not in _TERMINAL_STATUSES:
+        return conversation
+    conversation.status = SupportConversation.Status.OPEN
+    conversation.save(update_fields=['status', 'updated_at'])
     return conversation
 
 

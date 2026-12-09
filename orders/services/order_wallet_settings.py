@@ -51,6 +51,7 @@ def update_order_wallet_settings(
     guest_meal_monthly_limit: int | None = None,
     test_meal_box_price: Decimal | None = None,
     test_meal_lifetime_quota: int | None = None,
+    max_meal_block_days: int | None = None,
 ) -> OrderWalletSettings:
     settings_obj = OrderWalletSettings.load()
     next_min = (
@@ -124,6 +125,21 @@ def update_order_wallet_settings(
         raise ValidationError(
             {'test_meal_lifetime_quota': 'Must be a positive integer.'}
         )
+    next_max_block_days = (
+        max_meal_block_days
+        if max_meal_block_days is not None
+        else settings_obj.max_meal_block_days
+    )
+    try:
+        next_max_block_days = int(next_max_block_days)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            {'max_meal_block_days': 'Must be a positive integer.'}
+        ) from exc
+    if next_max_block_days < 1:
+        raise ValidationError(
+            {'max_meal_block_days': 'Must be a positive integer.'}
+        )
     from wallet.services.ledger import MAX_FUNDING_AMOUNT
 
     if next_minimum_recharge > MAX_FUNDING_AMOUNT:
@@ -144,6 +160,7 @@ def update_order_wallet_settings(
     settings_obj.guest_meal_monthly_limit = next_guest_limit
     settings_obj.test_meal_box_price = next_test_box
     settings_obj.test_meal_lifetime_quota = next_test_quota
+    settings_obj.max_meal_block_days = next_max_block_days
     settings_obj.save()
     return settings_obj
 

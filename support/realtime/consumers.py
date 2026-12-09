@@ -8,6 +8,7 @@ from django.contrib.auth.models import AnonymousUser
 
 from support.models import SupportMessage
 from support.services.conversations import get_conversation_by_public_id
+from support.services.idempotency import IdempotencyConflictError
 from support.services.messages import EmptyMessageError, mark_read_by_admin, mark_read_by_customer, post_message
 from support.services.notifications import schedule_offline_notifications
 from support.services.presence import (
@@ -17,7 +18,7 @@ from support.services.presence import (
     mark_customer_online,
     refresh_presence,
 )
-from support.services.realtime import ADMIN_INBOX_GROUP, conversation_group_name
+from support.services.realtime import ADMIN_INBOX_GROUP, conversation_group_name, serialize_message
 from user_management.services.admin_access import is_verified_admin
 
 logger = logging.getLogger(__name__)
@@ -55,9 +56,16 @@ class SupportConversationConsumer(AsyncJsonWebsocketConsumer):
 
         self.conversation_id = conversation.id
         self.group_name = conversation_group_name(self.conversation_public_id)
-        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        try:
+            await self.channel_layer.group_add(self.group_name, self.channel_name)
+            if self.is_admin:
+                await self.channel_layer.group_add(ADMIN_INBOX_GROUP, self.channel_name)
+        except Exception:
+            logger.exception('Support conversation WS channel join failed')
+            await self.close(code=1011)
+            return
+
         if self.is_admin:
-            await self.channel_layer.group_add(ADMIN_INBOX_GROUP, self.channel_name)
             await database_sync_to_async(mark_admin_online)(
                 user_id=user.id,
                 conversation_public_id=str(self.conversation_public_id),
@@ -69,19 +77,22 @@ class SupportConversationConsumer(AsyncJsonWebsocketConsumer):
             )
 
         await self.accept()
-        await self.channel_layer.group_send(
-            self.group_name,
-            {
-                'type': 'support.event',
-                'event_type': 'presence.online',
-                'payload': {
-                    'role': self.role,
-                    'user_id': user.id,
-                    'conversation_public_id': str(self.conversation_public_id),
+        try:
+            await self.channel_layer.group_send(
+                self.group_name,
+                {
+                    'type': 'support.event',
+                    'event_type': 'presence.online',
+                    'payload': {
+                        'role': self.role,
+                        'user_id': user.id,
+                        'conversation_public_id': str(self.conversation_public_id),
+                    },
+                    'exclude_channel': self.channel_name,
                 },
-                'exclude_channel': self.channel_name,
-            },
-        )
+            )
+        except Exception:
+            logger.warning('Support presence.online broadcast failed', exc_info=True)
 
     async def disconnect(self, code):
         user = self.scope.get('user')
@@ -160,6 +171,8 @@ class SupportConversationConsumer(AsyncJsonWebsocketConsumer):
             else SupportMessage.SenderType.CUSTOMER
         )
 
+        raw_key = payload.get('client_message_id') or payload.get('idempotency_key')
+
         def _create():
             conversation = get_conversation_by_public_id(self.conversation_public_id)
             if conversation is None:
@@ -170,19 +183,34 @@ class SupportConversationConsumer(AsyncJsonWebsocketConsumer):
                 sender_user=user,
                 body=body,
                 broadcast=True,
+                idempotency_key=raw_key,
             )
-            schedule_offline_notifications(message)
+            if not getattr(message, 'idempotent_replay', False):
+                schedule_offline_notifications(message)
             return message
 
         try:
-            await database_sync_to_async(_create)()
+            message = await database_sync_to_async(_create)()
         except EmptyMessageError as exc:
             await self.send_json({'type': 'error', 'payload': {'detail': str(exc)}})
+            return
+        except IdempotencyConflictError as exc:
+            await self.send_json({'type': 'error', 'payload': {'detail': str(exc)}})
+            return
         except LookupError:
             await self.close(code=4404)
+            return
         except Exception:
             logger.exception('WS message.send failed')
             await self.send_json({'type': 'error', 'payload': {'detail': 'Failed to send message'}})
+            return
+
+        await self.send_json(
+            {
+                'type': 'message.ack',
+                'payload': await database_sync_to_async(serialize_message)(message),
+            }
+        )
 
     async def _handle_message_read(self, user):
         def _mark():
@@ -212,6 +240,8 @@ class SupportConversationConsumer(AsyncJsonWebsocketConsumer):
 class SupportAdminInboxConsumer(AsyncJsonWebsocketConsumer):
     """Verified-admin inbox fan-out without an open conversation."""
 
+    user_id = None
+
     async def connect(self):
         user = self.scope.get('user')
         if user is None or isinstance(user, AnonymousUser) or not user.is_authenticated:
@@ -222,11 +252,43 @@ class SupportAdminInboxConsumer(AsyncJsonWebsocketConsumer):
             await self.close(code=4403)
             return
 
-        await self.channel_layer.group_add(ADMIN_INBOX_GROUP, self.channel_name)
+        try:
+            await self.channel_layer.group_add(ADMIN_INBOX_GROUP, self.channel_name)
+        except Exception:
+            logger.exception('Support inbox WS channel join failed')
+            await self.close(code=1011)
+            return
+
+        self.user_id = user.id
+        await database_sync_to_async(mark_admin_online)(user_id=user.id)
         await self.accept()
 
     async def disconnect(self, code):
-        await self.channel_layer.group_discard(ADMIN_INBOX_GROUP, self.channel_name)
+        if self.user_id is not None:
+            await database_sync_to_async(mark_admin_offline)(user_id=self.user_id)
+            self.user_id = None
+        if self.channel_layer is not None:
+            try:
+                await self.channel_layer.group_discard(ADMIN_INBOX_GROUP, self.channel_name)
+            except Exception:
+                logger.warning('Support inbox WS channel leave failed', exc_info=True)
+
+    async def receive_json(self, content, **kwargs):
+        user = self.scope.get('user')
+        event_type = (content or {}).get('type')
+        if event_type == 'presence.ping' and user and user.is_authenticated:
+            await database_sync_to_async(refresh_presence)(
+                user_id=user.id,
+                is_admin=True,
+                conversation_public_id=None,
+            )
+            return
+        await self.send_json(
+            {
+                'type': 'error',
+                'payload': {'detail': f'Unsupported event type: {event_type}'},
+            }
+        )
 
     async def support_event(self, event):
         if event.get('exclude_channel') == self.channel_name:

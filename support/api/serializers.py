@@ -6,6 +6,7 @@ from support.services.presence import customer_online_for_conversation, support_
 
 class SupportMessageSerializer(serializers.ModelSerializer):
     public_id = serializers.UUIDField(read_only=True)
+    faq_question_public_id = serializers.SerializerMethodField()
 
     class Meta:
         model = SupportMessage
@@ -15,9 +16,43 @@ class SupportMessageSerializer(serializers.ModelSerializer):
             'body',
             'is_read_by_customer',
             'is_read_by_admin',
+            'is_auto_reply',
+            'message_origin',
+            'faq_question_public_id',
             'created_at',
         )
         read_only_fields = fields
+
+    def get_faq_question_public_id(self, obj) -> str | None:
+        faq = getattr(obj, 'faq_question', None)
+        if faq is None:
+            return None
+        return str(faq.public_id)
+
+
+class FaqReplyCreateSerializer(serializers.Serializer):
+    faq_question_public_id = serializers.UUIDField()
+    client_request_id = serializers.CharField(max_length=128, allow_blank=False)
+
+    def validate_client_request_id(self, value: str) -> str:
+        key = (value or '').strip()
+        if not key:
+            raise serializers.ValidationError('This field is required.')
+        return key
+
+
+class FaqReplyResponseSerializer(serializers.Serializer):
+    customer_message = SupportMessageSerializer()
+    reply_message = SupportMessageSerializer()
+
+
+class SupportAutoReplySettingsSerializer(serializers.Serializer):
+    is_enabled = serializers.BooleanField(required=False)
+    open_time = serializers.CharField(required=False, max_length=8)
+    close_time = serializers.CharField(required=False, max_length=8)
+    delay_minutes = serializers.IntegerField(required=False, min_value=1)
+    during_hours_template = serializers.CharField(required=False, allow_blank=False)
+    outside_hours_template = serializers.CharField(required=False, allow_blank=False)
 
 
 class SupportMessageCreateSerializer(serializers.Serializer):
@@ -122,6 +157,43 @@ class AdminReplySerializer(serializers.Serializer):
             raise serializers.ValidationError({'message': ['This field is required.']})
         attrs['message'] = text
         return attrs
+
+
+class AdminStartConversationSerializer(serializers.Serializer):
+    """Start (or resume) the single conversation for a customer.
+
+    ``message`` / ``body`` are optional. When either key is present and
+    non-null, it uses the same non-empty normalization as ``AdminReplySerializer``.
+    """
+
+    customer_public_id = serializers.UUIDField()
+    message = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    body = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    def validate(self, attrs):
+        initial = self.initial_data if isinstance(self.initial_data, dict) else {}
+        message_provided = 'message' in initial and initial.get('message') is not None
+        body_provided = 'body' in initial and initial.get('body') is not None
+        if not message_provided and not body_provided:
+            attrs['message'] = None
+            return attrs
+
+        raw_message = attrs.get('message') if message_provided else None
+        raw_body = attrs.get('body') if body_provided else None
+        text = raw_message or raw_body or ''
+        if not isinstance(text, str):
+            raise serializers.ValidationError({'message': ['This field is required.']})
+        text = text.strip()
+        if not text:
+            raise serializers.ValidationError({'message': ['This field is required.']})
+        attrs['message'] = text
+        return attrs
+
+
+class AdminStartConversationResponseSerializer(serializers.Serializer):
+    conversation = AdminConversationDetailSerializer()
+    message = SupportMessageSerializer(allow_null=True)
+    created = serializers.BooleanField()
 
 
 class AdminStatusSerializer(serializers.Serializer):

@@ -1,6 +1,71 @@
 from django.contrib import admin
 
-from wallet.models import DeliveryFeePayment, Wallet, WalletTransaction
+from wallet.models import (
+    DeliveryFeePayment,
+    DeliveryFeePricingTier,
+    DeliveryFeeSettings,
+    Wallet,
+    WalletTransaction,
+    WithdrawalMethodSettings,
+)
+
+
+@admin.register(WithdrawalMethodSettings)
+class WithdrawalMethodSettingsAdmin(admin.ModelAdmin):
+    list_display = (
+        'method',
+        'display_name',
+        'is_enabled',
+        'fixed_fee',
+        'percent_fee',
+        'percent_base_adjustment',
+        'min_amount',
+        'max_amount',
+        'routing_number_required',
+        'updated_at',
+    )
+    list_filter = ('is_enabled', 'method')
+    ordering = ('method',)
+    readonly_fields = ('created_at', 'updated_at')
+
+
+@admin.register(DeliveryFeeSettings)
+class DeliveryFeeSettingsAdmin(admin.ModelAdmin):
+    list_display = (
+        'pk',
+        'per_meal_enabled',
+        'monthly_enabled',
+        'per_meal_amount',
+        'monthly_lunch_amount',
+        'monthly_dinner_amount',
+        'billing_start_day',
+        'billing_end_day',
+        'automation_enabled',
+        'updated_at',
+    )
+    readonly_fields = ('updated_at',)
+
+    def has_add_permission(self, request):
+        return not DeliveryFeeSettings.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(DeliveryFeePricingTier)
+class DeliveryFeePricingTierAdmin(admin.ModelAdmin):
+    list_display = (
+        'code',
+        'min_subscribers',
+        'max_subscribers',
+        'amount',
+        'is_active',
+        'sort_order',
+        'updated_at',
+    )
+    list_filter = ('is_active',)
+    ordering = ('sort_order', 'min_subscribers', 'id')
+    search_fields = ('code',)
 
 
 @admin.register(Wallet)

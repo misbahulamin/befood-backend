@@ -48,7 +48,7 @@ class WalletSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_withdrawable_balance(self, obj):
-        """max(0, recharge_balance - meal_stop_threshold); not full recharge."""
+        """Subscription-aware max withdrawable from recharge (commission excluded)."""
         return self._threshold_str(obj.withdrawable_balance)
 
     def _threshold_str(self, amount: Decimal) -> str:
@@ -81,6 +81,8 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
     meal_payment = serializers.SerializerMethodField()
     delivery_fee = serializers.SerializerMethodField()
     transaction_id = serializers.SerializerMethodField()
+    withdraw = serializers.SerializerMethodField()
+    customer_status = serializers.SerializerMethodField()
 
     class Meta:
         model = WalletTransaction
@@ -93,6 +95,7 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
             'recharge_balance_after',
             'commission_balance_after',
             'status',
+            'customer_status',
             'method',
             'transaction_id',
             'note',
@@ -100,6 +103,7 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
             'rejection_reason',
             'meal_payment',
             'delivery_fee',
+            'withdraw',
             'created_at',
             'updated_at',
         )
@@ -108,7 +112,37 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
     def get_transaction_id(self, obj):
         if obj.type == WalletTransaction.Type.RECHARGE and obj.external_ref:
             return obj.external_ref
+        if obj.type == WalletTransaction.Type.WITHDRAW and obj.external_ref:
+            return obj.external_ref
         return None
+
+    def get_customer_status(self, obj):
+        if obj.type != WalletTransaction.Type.WITHDRAW:
+            return None
+        from wallet.services.withdrawal_accounts import customer_facing_withdraw_status
+
+        return customer_facing_withdraw_status(obj.status)
+
+    def get_withdraw(self, obj):
+        if obj.type != WalletTransaction.Type.WITHDRAW:
+            return None
+        from wallet.services.withdrawal_accounts import (
+            customer_facing_withdraw_status,
+            payout_account_summary_for_customer,
+        )
+        from wallet.services.withdrawal_charges import (
+            resolve_net_payout,
+            resolve_withdrawal_charge,
+        )
+
+        return {
+            'method': obj.method,
+            'payout_account': payout_account_summary_for_customer(obj.payout_account or {}),
+            'withdrawal_charge': f'{resolve_withdrawal_charge(obj):.2f}',
+            'net_payout_amount': f'{resolve_net_payout(obj):.2f}',
+            'external_ref': obj.external_ref or None,
+            'customer_status': customer_facing_withdraw_status(obj.status),
+        }
 
     def get_meal_payment(self, obj):
         if obj.type != WalletTransaction.Type.PAYMENT:
@@ -131,6 +165,17 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
         if obj.type != WalletTransaction.Type.DELIVERY_FEE_PAYMENT:
             return None
         metadata = obj.metadata or {}
+        purpose = (
+            metadata.get('delivery_fee_purpose')
+            or metadata.get('purpose')
+            or 'monthly_delivery_fee'
+        )
+        if purpose in {'per_meal', 'per_meal_delivery_fee'}:
+            fee_kind = 'per_meal'
+        elif purpose in {'delivery_fee', 'monthly', 'monthly_delivery_fee'}:
+            fee_kind = 'monthly'
+        else:
+            fee_kind = purpose
         month = metadata.get('payment_month')
         year = metadata.get('payment_year')
         period_label = None
@@ -142,12 +187,17 @@ class WalletTransactionSerializer(serializers.ModelSerializer):
             except (TypeError, ValueError, IndexError):
                 period_label = None
         return {
+            'fee_kind': fee_kind,
+            'purpose': purpose,
             'payment_month': month,
             'payment_year': year,
             'period_label': period_label,
             'amount': f'{obj.amount.quantize(Decimal("0.01")):.2f}',
-            'processed_by_admin': metadata.get('actor_admin_name') or 'Admin',
+            'processed_by_admin': metadata.get('actor_admin_name'),
             'reason': metadata.get('reason'),
+            'delivery_public_id': metadata.get('delivery_public_id'),
+            'service_date': metadata.get('service_date'),
+            'meal_period': metadata.get('meal_period'),
         }
 
 
@@ -205,26 +255,6 @@ class RechargeRequestSerializer(serializers.Serializer):
         return value
 
 
-class WithdrawRequestSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
-    idempotency_key = serializers.CharField(
-        max_length=64,
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        default=None,
-    )
-
-    def validate_amount(self, value: Decimal) -> Decimal:
-        return _validate_funding_amount(value)
-
-    def validate_idempotency_key(self, value):
-        if value is None or value == '':
-            return None
-        return value
-
-
 class FundingResponseSerializer(serializers.Serializer):
     wallet = WalletSerializer()
     transaction = WalletTransactionSerializer()
@@ -254,6 +284,17 @@ class AdminFundingRequestSerializer(serializers.ModelSerializer):
             '(list/detail/recharge reject/withdraw approve).'
         ),
     )
+    has_active_subscription = serializers.SerializerMethodField()
+    wallet_balance = serializers.SerializerMethodField()
+    wallet_recharge_balance = serializers.SerializerMethodField()
+    wallet_commission_balance = serializers.SerializerMethodField()
+    wallet_withdrawable_balance = serializers.SerializerMethodField()
+    withdrawal_charge = serializers.SerializerMethodField()
+    net_payout_amount = serializers.SerializerMethodField()
+    payout_account = serializers.SerializerMethodField()
+    charge_config_snapshot = serializers.JSONField(read_only=True)
+    admin_note = serializers.CharField(read_only=True)
+    external_ref = serializers.CharField(read_only=True)
 
     class Meta:
         model = WalletTransaction
@@ -262,15 +303,26 @@ class AdminFundingRequestSerializer(serializers.ModelSerializer):
             'type',
             'direction',
             'amount',
+            'withdrawal_charge',
+            'net_payout_amount',
             'balance_after',
             'status',
             'method',
             'transaction_id',
+            'external_ref',
             'note',
+            'admin_note',
+            'payout_account',
+            'charge_config_snapshot',
             'customer_public_id',
             'customer_email',
             'customer_name',
             'customer_phone',
+            'has_active_subscription',
+            'wallet_balance',
+            'wallet_recharge_balance',
+            'wallet_commission_balance',
+            'wallet_withdrawable_balance',
             'reviewed_by_id',
             'reviewed_by_email',
             'reviewed_at',
@@ -282,8 +334,8 @@ class AdminFundingRequestSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_transaction_id(self, obj):
-        if obj.type == WalletTransaction.Type.RECHARGE:
-            return obj.external_ref or None
+        if obj.external_ref:
+            return obj.external_ref
         return None
 
     def get_customer_public_id(self, obj):
@@ -308,3 +360,42 @@ class AdminFundingRequestSerializer(serializers.ModelSerializer):
         if 'meal_service_restored' in self.context:
             return bool(self.context['meal_service_restored'])
         return bool(getattr(obj, 'meal_service_restored', False))
+
+    def get_has_active_subscription(self, obj):
+        from orders.services.subscription_service import get_active_subscription
+
+        return get_active_subscription(obj.wallet.customer) is not None
+
+    def _money(self, value: Decimal) -> str:
+        return f'{Decimal(value).quantize(Decimal("0.01")):.2f}'
+
+    def get_wallet_balance(self, obj):
+        return self._money(obj.wallet.balance)
+
+    def get_wallet_recharge_balance(self, obj):
+        return self._money(obj.wallet.recharge_balance)
+
+    def get_wallet_commission_balance(self, obj):
+        return self._money(obj.wallet.commission_balance)
+
+    def get_wallet_withdrawable_balance(self, obj):
+        return self._money(obj.wallet.withdrawable_balance)
+
+    def get_withdrawal_charge(self, obj):
+        if obj.type != WalletTransaction.Type.WITHDRAW:
+            return None
+        from wallet.services.withdrawal_charges import resolve_withdrawal_charge
+
+        return self._money(resolve_withdrawal_charge(obj))
+
+    def get_net_payout_amount(self, obj):
+        if obj.type != WalletTransaction.Type.WITHDRAW:
+            return None
+        from wallet.services.withdrawal_charges import resolve_net_payout
+
+        return self._money(resolve_net_payout(obj))
+
+    def get_payout_account(self, obj):
+        if obj.type != WalletTransaction.Type.WITHDRAW:
+            return None
+        return obj.payout_account or {}

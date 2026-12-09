@@ -31,6 +31,7 @@ urlpatterns = [
     path('api/v1/web/wallet-funding/', include('wallet.api.web_urls')),
     path('api/v1/web/delivery-fees/', include('wallet.api.delivery_fee_urls')),
     path('faqs/', include('faqs.api.urls')),
+    path('policies/', include('policies.api.urls')),
     path('delivery-schedules/', include('delivery_schedules.api.urls')),
     path('blogs/', include('blogs.api.urls')),
     path('onahar/', include('onahar.api.urls')),

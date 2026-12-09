@@ -193,6 +193,7 @@ class DeliverySubLocationSerializer(serializers.ModelSerializer):
     location = serializers.SerializerMethodField()
     zone = serializers.SerializerMethodField()
     customer_count = serializers.SerializerMethodField()
+    delivery_fee_metrics = serializers.SerializerMethodField()
 
     class Meta:
         model = DeliverySubLocation
@@ -207,6 +208,7 @@ class DeliverySubLocationSerializer(serializers.ModelSerializer):
             'centroid_latitude',
             'centroid_longitude',
             'customer_count',
+            'delivery_fee_metrics',
             'created_at',
             'updated_at',
         )
@@ -236,6 +238,28 @@ class DeliverySubLocationSerializer(serializers.ModelSerializer):
         if annotated is not None:
             return int(annotated)
         return obj.customers.count()
+
+    def get_delivery_fee_metrics(self, obj):
+        from wallet.services.monthly_delivery_fee_billing import (
+            preview_sub_location_billing,
+        )
+        from wallet.services.subscription_delivery_fee import (
+            count_active_subscribers_for_sub_location,
+            find_active_both_tier,
+        )
+
+        count = count_active_subscribers_for_sub_location(obj.pk)
+        tier = find_active_both_tier(count) if count else None
+        preview = preview_sub_location_billing(obj)
+        return {
+            'active_subscriber_count': count,
+            'matched_tier_code': tier.code if tier else None,
+            'matched_tier_amount': (
+                f'{tier.amount:.2f}' if tier is not None else None
+            ),
+            'monthly_eligible_count': preview.get('monthly_eligible_count', 0),
+            'projected_collection': preview.get('projected_collection', '0.00'),
+        }
 
 
 class DeliverySubLocationWriteSerializer(serializers.Serializer):

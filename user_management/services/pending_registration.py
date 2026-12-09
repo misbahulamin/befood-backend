@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ from rest_framework.exceptions import ValidationError
 from user_management.models import CustomerProfile, PendingCustomerRegistration
 from user_management.services.auth_otp import (
     AuthOTPError,
+    EMAIL_SEND_FAILED_MESSAGE,
+    EmailSendError,
     IssueResult,
     IssueStatus,
     OTP_EXPIRED_MESSAGE,
@@ -32,6 +35,8 @@ from user_management.services.email_branding import (
     build_brand_email_context,
 )
 from user_management.services.identity_normalization import normalize_email
+
+logger = logging.getLogger(__name__)
 
 PENDING_UID_PREFIX = 'pending:'
 PENDING_SIGNER_SALT = 'pending-customer-email-verify'
@@ -305,6 +310,7 @@ def send_pending_activation_email(request, pending: PendingCustomerRegistration,
             'otp_ttl_minutes': _ttl_seconds() // 60,
         },
     )
+    # Never put plaintext OTP into logs; keep it only in the email body.
     subject = render_to_string('emails/customer_activation_subject.txt', context).strip()
     text_body = render_to_string('emails/customer_activation_email.txt', context)
     html_body = render_to_string('emails/customer_activation_email.html', context)
@@ -315,7 +321,14 @@ def send_pending_activation_email(request, pending: PendingCustomerRegistration,
         [pending.email],
     )
     email.attach_alternative(html_body, 'text/html')
-    email.send(fail_silently=False)
+    try:
+        email.send(fail_silently=False)
+    except Exception:
+        logger.exception(
+            'Failed to send pending verification email to %s (otp redacted)',
+            pending.email,
+        )
+        raise EmailSendError(EMAIL_SEND_FAILED_MESSAGE) from None
     return issue.status
 
 

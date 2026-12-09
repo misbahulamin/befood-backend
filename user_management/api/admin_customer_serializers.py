@@ -555,8 +555,16 @@ class AdminCustomerAnalyticsSerializer(serializers.Serializer):
     matrix = AdminCustomerAnalyticsMatrixSerializer()
 
 
+def _admin_display_name(user):
+    if user is None:
+        return 'Former admin'
+    full = f'{user.first_name} {user.last_name}'.strip()
+    return full or user.email or 'Former admin'
+
+
 class CustomerAdminNoteSerializer(serializers.ModelSerializer):
     created_by = serializers.SerializerMethodField()
+    updated_by = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerAdminNote
@@ -565,16 +573,23 @@ class CustomerAdminNoteSerializer(serializers.ModelSerializer):
             'body',
             'created_by',
             'created_at',
+            'updated_by',
+            'updated_at',
         )
         read_only_fields = fields
 
     def get_created_by(self, obj):
-        user = obj.created_by
-        if user is None:
-            return 'Former admin'
-        full = f'{user.first_name} {user.last_name}'.strip()
-        return full or user.email or 'Former admin'
+        return _admin_display_name(obj.created_by)
+
+    def get_updated_by(self, obj):
+        if obj.updated_at is None and obj.updated_by_id is None:
+            return None
+        return _admin_display_name(obj.updated_by)
 
 
 class CustomerAdminNoteCreateSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)
+
+
+class CustomerAdminNoteUpdateSerializer(serializers.Serializer):
     body = serializers.CharField(max_length=4000, allow_blank=False, trim_whitespace=True)

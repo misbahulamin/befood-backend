@@ -21,12 +21,22 @@ PURPOSE_PASSWORD_RESET = CustomerAuthOTP.Purpose.PASSWORD_RESET
 OTP_INVALID_MESSAGE = 'Invalid or expired OTP.'
 OTP_EXPIRED_MESSAGE = 'OTP expired.'
 OTP_RATE_LIMITED_MESSAGE = 'Too many OTP requests. Please try again later.'
+OTP_COOLDOWN_MESSAGE = 'Please wait before requesting another OTP.'
+EMAIL_SEND_FAILED_MESSAGE = 'Could not send verification email. Please try again later.'
 
 
 class IssueStatus(str, Enum):
     ISSUED = 'issued'
     REUSED = 'reused'
     RATE_LIMITED = 'rate_limited'
+
+
+class EmailSendError(Exception):
+    """Raised when SMTP / provider send fails after OTP issuance."""
+
+    def __init__(self, message: str = EMAIL_SEND_FAILED_MESSAGE):
+        self.message = message
+        super().__init__(message)
 
 
 @dataclass(frozen=True)

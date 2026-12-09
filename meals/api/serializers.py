@@ -18,6 +18,8 @@ class MealListSerializer(serializers.ModelSerializer):
     meal_period_display = serializers.CharField(source='get_meal_period_display', read_only=True)
     per_meal_price = serializers.SerializerMethodField()
     pricing_status = serializers.CharField(read_only=True)
+    # Additive package summary for Home cards (same semantics as detail).
+    current_cycle_offering = serializers.SerializerMethodField()
 
     class Meta:
         model = MealCategory
@@ -34,6 +36,7 @@ class MealListSerializer(serializers.ModelSerializer):
             'meal_period_display',
             'is_active',
             'is_free_delivery',
+            'current_cycle_offering',
             'created_at',
             'updated_at',
         )
@@ -51,19 +54,17 @@ class MealListSerializer(serializers.ModelSerializer):
         url = obj.meal_thumbnail.url
         return request.build_absolute_uri(url) if request else url
 
-
-class MealDetailSerializer(MealListSerializer):
-    current_cycle_offering = serializers.SerializerMethodField()
-
-    class Meta(MealListSerializer.Meta):
-        fields = MealListSerializer.Meta.fields + ('description', 'current_cycle_offering')
-
     @extend_schema_field(serializers.DictField(allow_null=True))
     def get_current_cycle_offering(self, obj):
         plan = get_latest_finalized_plan(obj)
         if plan is None:
             return None
         return build_public_cycle_offering(plan)
+
+
+class MealDetailSerializer(MealListSerializer):
+    class Meta(MealListSerializer.Meta):
+        fields = MealListSerializer.Meta.fields + ('description',)
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_per_meal_price(self, obj):

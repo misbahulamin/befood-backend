@@ -236,8 +236,19 @@ def charge_delivered_meal(delivery: OrderDelivery) -> OrderDelivery | None:
     from admin_wallet.services.profit_ledger import recognize_meal_profit
 
     if locked.payment_status == OrderDelivery.PaymentStatus.CHARGED and locked.wallet_transaction_id:
-        # Already charged — no new debit; ensure profit ledger row exists.
+        # Already charged — no new meal debit; ensure profit ledger + per-meal fee.
         recognize_meal_profit(locked)
+        try:
+            from wallet.services.per_meal_delivery_fee import (
+                charge_per_meal_delivery_fee_for_delivery,
+            )
+
+            charge_per_meal_delivery_fee_for_delivery(locked)
+        except (InsufficientFundsError, WalletFrozenError):
+            raise MealPaymentError(
+                'Insufficient wallet balance to charge per-meal delivery fee.',
+                code='WALLET_INSUFFICIENT_FOR_PER_MEAL_FEE',
+            )
         return locked
 
     from orders.services.subscription_parent import delivery_customer, delivery_meal
@@ -323,6 +334,25 @@ def charge_delivered_meal(delivery: OrderDelivery) -> OrderDelivery | None:
 
     attached = _attach_charged_transaction(locked, txn, charged_amount=amount)
     recognize_meal_profit(attached)
+
+    # Optional per-meal delivery fee (separate ledger debit; meal amount unchanged).
+    try:
+        from wallet.services.per_meal_delivery_fee import (
+            charge_per_meal_delivery_fee_for_delivery,
+        )
+
+        charge_per_meal_delivery_fee_for_delivery(
+            attached,
+            evaluate_meal_stop=False,
+        )
+    except (InsufficientFundsError, WalletFrozenError):
+        # Meal charge already committed in this atomic block; fail the whole mark
+        # so delivery status and meal debit roll back together.
+        raise MealPaymentError(
+            'Insufficient wallet balance to charge per-meal delivery fee.',
+            code='WALLET_INSUFFICIENT_FOR_PER_MEAL_FEE',
+        )
+
     # Real debit succeeded — evaluate meal-stop against post-debit balance.
     evaluate_meal_stop_after_debit(customer)
     return attached
