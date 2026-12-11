@@ -5,7 +5,8 @@
 Daily job cancels active subscriptions whose **current** low-balance meal block is
 strictly longer than `OrderWalletSettings.max_meal_block_days` (default 45), after
 checking live delivery-fee method and package free-delivery. Unpaid monthly
-customers stay subscribed and appear on one admin HTML email.
+**due** customers and **manual-review** customers stay subscribed and appear on
+one admin HTML digest email (separate tables).
 
 | Piece | Detail |
 |-------|--------|
@@ -42,20 +43,25 @@ Exact maximum (e.g. 45 when max is 45) stays subscribed. Not currently blocked �
 
 Under a subscription row lock, re-check block + day count, then:
 
-| Condition | Action |
-|-----------|--------|
-| Package missing / `is_free_delivery` unreadable | Manual review log; no cancel; no email row |
-| `meal.is_free_delivery` true | Cancel; ignore method and payments |
-| Method blank or not `per_meal`/`monthly` | Manual review |
-| `per_meal` (not free) | Cancel; no monthly payment check |
-| `monthly` + latest non-reversed payment `paid` | Cancel |
-| `monthly` + unpaid (`pending`/`processing`/`failed`/`requires_review`) with amount | Stay active; due-email row |
-| `monthly` + missing payment / `skipped` / null amount | Manual review |
+| Condition | Action | Review reason code |
+|-----------|--------|--------------------|
+| Package missing / `is_free_delivery` unreadable | Manual review row; no cancel | `missing_package` |
+| `meal.is_free_delivery` true | Cancel; ignore method and payments | — |
+| Method blank or not `per_meal`/`monthly` | Manual review row; no cancel | `blank_or_unknown_method` |
+| `per_meal` (not free) | Cancel; no monthly payment check | — |
+| `monthly` + latest non-reversed payment `paid` | Cancel | — |
+| `monthly` + unpaid (`pending`/`processing`/`failed`/`requires_review`) with amount | Stay active; due row | — |
+| `monthly` + missing payment | Manual review row; no cancel | `missing_payment` |
+| `monthly` + payment `skipped` | Manual review row; no cancel | `skipped_payment` |
+| `monthly` + payment amount null | Manual review row; no cancel | `null_amount` |
+| `monthly` + unrecognized payment status | Manual review row; no cancel | `unrecognized_status` |
 
 Latest payment = non-`reversed` `DeliveryFeePayment` for the customer ordered by
 `payment_year`, `payment_month`, then `id` descending.
 
 This job never debits wallets and never creates `DeliveryFeePayment` rows.
+Manual-review customers are **never** auto-cancelled; ops must unsubscribe or
+fix fee data after reading the digest.
 
 ## Cancel path
 
@@ -67,10 +73,20 @@ Uses `cancel_subscription` with:
 
 Slot skip, `SubscriptionCancellation` audit, and meal-block clearing stay on that path.
 
-## Admin due email
+## Admin digest email
 
-Sent once per target date when the due list is non-empty, to
-`resolve_funding_admin_emails()`. Columns:
+One HTML (+ plain-text) message per target date when **due and/or manual-review**
+lists are non-empty, to `resolve_funding_admin_emails()`.
+
+Subject shape:
+
+`[BeFood] Long meal-block digest (YYYY-MM-DD, due=N, review=M)`
+
+Summary includes due count, total due amount, and review count. Cancelled
+per-meal / free-delivery customers appear in neither table. Due total is the
+sum of due amounts only (review rows are excluded).
+
+### Due section columns
 
 - name, mobile, method, package
 - last payment amount and date (`paid_at` or `created_at`, meal-off TZ)
@@ -78,15 +94,25 @@ Sent once per target date when the due list is non-empty, to
 - delivered meals in that month (`OrderDelivery` status delivered)
 - wallet balance, due amount, payment status
 
-Summary includes customer count and total due. Per-meal and free-delivery
-customers are omitted. Empty due list → `email_state=not_required`, no send.
-`email_state=sent` → resumed runs do not send again.
+### Manual review section columns
+
+- customer id, name, mobile, meal-block day count
+- method, package, free-delivery (`yes` / `no` / `unknown`)
+- latest non-reversed payment amount, date, month, status (when known)
+- wallet balance, machine-readable `review_reason`
+
+Empty due **and** empty review → `email_state=not_required`, no send.
+Non-empty review alone still sends (`email_state=sent`).
+`email_state=sent` → resumed / later same-day runs do not send again.
+
+Cron / management-command log still prints `due`, `manual_review`,
+`email_sent`, and `email_state` from the service result.
 
 ## Idempotency
 
 `LongMealBlockCancelRun` unique on `target_date`. Completed → later minute ticks
-are no-ops. Failed may resume: skip already-cancelled subscriptions; send email
-only when `email_state` is not `sent`.
+are no-ops. Failed may resume: skip already-cancelled subscriptions; rebuild
+due and review lists and send the digest only when `email_state` is not `sent`.
 
 ## How to verify
 
