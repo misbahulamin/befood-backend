@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -54,6 +54,9 @@ REASON_OUTSIDE_WINDOW = 'OUTSIDE_BILLING_WINDOW'
 REASON_AUTOMATION_DISABLED = 'AUTOMATION_DISABLED'
 REASON_NOT_MONTHLY = 'NOT_MONTHLY_METHOD'
 REASON_FREE_DELIVERY = 'FREE_DELIVERY'
+REASON_NO_CURRENT_MONTH_MEAL = 'NO_CURRENT_MONTH_MEAL'
+
+_MONEY_QUANT = Decimal('0.01')
 
 
 def billing_period_label(year: int, month: int) -> str:
@@ -111,6 +114,96 @@ def next_eligible_meal_price(customer: CustomerProfile) -> Decimal:
     if delivery.order_id and delivery.order.per_meal_price_snapshot is not None:
         return Decimal(delivery.order.per_meal_price_snapshot).quantize(Decimal('0.01'))
     return Decimal('0.00')
+
+
+def month_date_bounds(year: int, month: int) -> tuple[date, date]:
+    """Inclusive Asia/Dhaka calendar-month bounds for ``service_date`` filters."""
+    days_in_month = calendar.monthrange(year, month)[1]
+    return date(year, month, 1), date(year, month, days_in_month)
+
+
+def customer_has_successful_meal_in_month(
+    customer: CustomerProfile,
+    year: int,
+    month: int,
+) -> bool:
+    """
+    True when the customer has at least one charged subscription meal delivery
+    with a linked wallet debit whose ``service_date`` falls in ``(year, month)``.
+
+    Recharges, delivery-fee transactions, and failed/unlinked meal rows do not qualify.
+    """
+    start, end = month_date_bounds(year, month)
+    return OrderDelivery.objects.filter(
+        subscription__customer_id=customer.pk,
+        payment_status=OrderDelivery.PaymentStatus.CHARGED,
+        wallet_transaction_id__isnull=False,
+        service_date__gte=start,
+        service_date__lte=end,
+    ).exists()
+
+
+def get_earliest_customer_subscription(
+    customer: CustomerProfile,
+) -> CustomerSubscription | None:
+    """Earliest subscription activation for the customer (``started_on``, then ``id``)."""
+    return (
+        CustomerSubscription.objects.filter(customer_id=customer.pk)
+        .order_by('started_on', 'id')
+        .first()
+    )
+
+
+def is_first_ever_subscription(subscription: CustomerSubscription) -> bool:
+    """True when ``subscription`` is the customer's first-ever activation row."""
+    earliest = get_earliest_customer_subscription(subscription.customer)
+    return earliest is not None and earliest.pk == subscription.pk
+
+
+def compute_first_month_prorated_amount(
+    full_amount: Decimal,
+    *,
+    year: int,
+    month: int,
+    started_on: date,
+) -> dict:
+    """
+    Calendar pro-rata for the first billing month of a first-time subscriber.
+
+    Formula: ``(full_amount * billable_days) / days_in_month`` quantized to 0.01.
+    Billable days are inclusive from ``started_on.day`` through month end when
+    ``started_on`` falls in ``(year, month)``; otherwise returns the full amount
+    with ``proration_applied=False``.
+    """
+    days_in_month = calendar.monthrange(year, month)[1]
+    full = Decimal(full_amount).quantize(_MONEY_QUANT)
+    daily = (full / Decimal(days_in_month)).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+
+    if started_on.year != year or started_on.month != month:
+        return {
+            'amount': full,
+            'full_monthly_amount': full,
+            'days_in_month': days_in_month,
+            'remaining_billable_days': days_in_month,
+            'daily_delivery_fee': daily,
+            'proration_applied': False,
+            'subscription_started_on': started_on.isoformat(),
+        }
+
+    billable_days = days_in_month - int(started_on.day) + 1
+    billable_days = max(1, min(days_in_month, billable_days))
+    amount = (
+        (full * Decimal(billable_days)) / Decimal(days_in_month)
+    ).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
+    return {
+        'amount': amount,
+        'full_monthly_amount': full,
+        'days_in_month': days_in_month,
+        'remaining_billable_days': billable_days,
+        'daily_delivery_fee': daily,
+        'proration_applied': True,
+        'subscription_started_on': started_on.isoformat(),
+    }
 
 
 def _admin_display(admin: AdminProfile | None) -> str:
@@ -352,6 +445,23 @@ def attempt_monthly_delivery_fee_billing(
     ):
         return payment, False
 
+    # Automatic path requires at least one successful current-month meal charge.
+    if source == DeliveryFeePayment.Source.AUTOMATIC and not is_manual_override:
+        if not customer_has_successful_meal_in_month(customer, year, month):
+            return (
+                _mark_billing(
+                    payment,
+                    status=DeliveryFeePayment.Status.PENDING,
+                    failure_reason=REASON_NO_CURRENT_MONTH_MEAL,
+                    pricing_snapshot={
+                        'eligibility_reason': REASON_NO_CURRENT_MONTH_MEAL,
+                        'payment_month': month,
+                        'payment_year': year,
+                    },
+                ),
+                False,
+            )
+
     try:
         if amount_override is not None:
             amount = validate_amount(amount_override)
@@ -368,9 +478,24 @@ def attempt_monthly_delivery_fee_billing(
                 ),
                 'pricing_basis': 'manual_override',
             }
+            proration = None
         else:
             priced = price_monthly_fee(subscription, settings_obj=settings_obj)
             amount = validate_amount(priced['amount'])
+            proration = None
+            if (
+                source == DeliveryFeePayment.Source.AUTOMATIC
+                and subscription is not None
+                and method == CustomerSubscription.DeliveryFeeMethod.MONTHLY
+                and is_first_ever_subscription(subscription)
+            ):
+                proration = compute_first_month_prorated_amount(
+                    amount,
+                    year=year,
+                    month=month,
+                    started_on=subscription.started_on,
+                )
+                amount = validate_amount(proration['amount'])
     except SubscriptionDeliveryFeeError as exc:
         status = DeliveryFeePayment.Status.REQUIRES_REVIEW
         code = exc.code or REASON_NO_MATCHING_TIER
@@ -400,6 +525,19 @@ def attempt_monthly_delivery_fee_billing(
         'tier': priced.get('tier'),
         'sub_location_id': customer.delivery_sub_location_id,
     }
+    if proration is not None and proration.get('proration_applied'):
+        pricing_snapshot.update(
+            {
+                'full_monthly_amount': f"{proration['full_monthly_amount']:.2f}",
+                'subscription_started_on': proration['subscription_started_on'],
+                'days_in_month': proration['days_in_month'],
+                'remaining_billable_days': proration['remaining_billable_days'],
+                'daily_delivery_fee': f"{proration['daily_delivery_fee']:.2f}",
+                'proration_applied': True,
+            }
+        )
+    else:
+        pricing_snapshot['proration_applied'] = False
 
     wallet = get_or_create_wallet(customer)
     locked_wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
