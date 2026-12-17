@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone as dt_timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
+from django.utils import timezone
 
 from meals.services.pricing import periods_for_meal_period
 from meals.services.slot_pricing import resolve_published_slot_for_delivery
 from orders.models import GuestMealOrder, OrderDelivery, OrderWalletSettings
 from orders.services.meal_off import (
     get_meal_off_settings,
-    is_past_meal_cutoff,
     meal_off_business_now,
+    meal_off_deadline,
+)
+from orders.services.meal_order_window import (
+    build_order_window_eligibility,
+    is_order_window_closed,
 )
 from orders.services.order_wallet_settings import get_order_wallet_settings
 from orders.services.subscription_service import (
@@ -28,6 +34,7 @@ from wallet.models import Wallet, WalletTransaction
 from wallet.services.ledger import (
     InsufficientFundsError,
     WalletFrozenError,
+    credit_wallet,
     debit_wallet,
     get_or_create_wallet,
 )
@@ -92,6 +99,48 @@ class GuestMealQuote:
 
 def _quantize(amount: Decimal) -> Decimal:
     return Decimal(amount).quantize(MONEY)
+
+
+def _iso(value) -> str | None:
+    if value is None:
+        return None
+    if timezone.is_aware(value):
+        value = value.astimezone(dt_timezone.utc)
+    return value.isoformat().replace('+00:00', 'Z')
+
+
+def _emit_guest_meal_event(
+    event_fn_name: str,
+    *,
+    customer,
+    order: GuestMealOrder,
+) -> None:
+    try:
+        from analytics.services import emit as analytics_emit
+
+        emitter = getattr(analytics_emit, event_fn_name, None)
+        if emitter is None:
+            return
+        user = getattr(customer, 'user', None)
+        if user is None:
+            return
+        meal = getattr(order.subscription, 'meal', None)
+        props: dict = {
+            'order_public_id': str(order.public_id),
+            'meal_date': order.service_date.isoformat(),
+        }
+        if meal is not None:
+            props['package_public_id'] = str(meal.public_id)
+        subscription = getattr(order, 'subscription', None)
+        if subscription is not None:
+            props['subscription_public_id'] = str(subscription.public_id)
+        emitter(user=user, **props)
+    except Exception:
+        logging.getLogger(__name__).exception(
+            'Guest Meal analytics emit failed event=%s order_id=%s',
+            event_fn_name,
+            order.pk,
+        )
 
 
 def normalize_guest_quantity(value) -> int:
@@ -163,18 +212,37 @@ def monthly_used_quantity(
     return int(total or 0)
 
 
-def guest_usage_summary(customer, *, reference: date | None = None) -> dict:
+def guest_usage_summary(
+    customer,
+    *,
+    reference: date | None = None,
+    include_order_window: bool = True,
+    service_date: date | None = None,
+) -> dict:
     settings_obj = get_order_wallet_settings()
     limit = int(settings_obj.guest_meal_monthly_limit)
     used = monthly_used_quantity(customer, reference=reference)
     remaining = max(limit - used, 0)
     ref = reference or business_today()
-    return {
+    payload = {
         'calendar_month': f'{ref.year:04d}-{ref.month:02d}',
         'monthly_limit': limit,
         'used_quantity': used,
         'remaining_quantity': remaining,
     }
+    if include_order_window:
+        subscription = get_active_subscription(customer)
+        meal_id = subscription.meal_id if subscription is not None else None
+        allowed = None
+        if subscription is not None:
+            allowed = periods_for_meal_period(subscription.meal_period_snapshot)
+        order_window = build_order_window_eligibility(
+            meal_id=meal_id,
+            allowed_periods=allowed,
+            service_date=service_date,
+        )
+        payload['order_window'] = order_window.to_dict()
+    return payload
 
 
 def guest_quantity_for_delivery(delivery: OrderDelivery) -> int:
@@ -365,8 +433,7 @@ def build_guest_meal_quote(
         )
 
     settings_obj = get_order_wallet_settings()
-    cutoff_passed = is_past_meal_cutoff(service_date, meal_period)
-    if cutoff_passed:
+    if is_order_window_closed(service_date, meal_period):
         raise GuestMealNotEligibleError(
             'Ordering cutoff for this meal has already passed.',
             code='CUTOFF_PASSED',
@@ -471,6 +538,23 @@ def quote_to_dict(quote: GuestMealQuote, *, include_eligibility: bool = False) -
 
 
 def serialize_guest_meal_order(order: GuestMealOrder) -> dict:
+    try:
+        cancellation_deadline_at = meal_off_deadline(
+            order.service_date,
+            order.meal_period,
+        ).isoformat()
+    except ValueError:
+        cancellation_deadline_at = None
+    window_open = False
+    try:
+        window_open = not is_order_window_closed(
+            order.service_date,
+            order.meal_period,
+        )
+    except Exception:
+        window_open = False
+    can_cancel = order.status == GuestMealOrder.Status.SCHEDULED and window_open
+    refund_txn = order.refund_wallet_transaction if order.refund_wallet_transaction_id else None
     return {
         'public_id': str(order.public_id),
         'date': order.service_date.isoformat(),
@@ -490,7 +574,15 @@ def serialize_guest_meal_order(order: GuestMealOrder) -> dict:
             if order.wallet_transaction_id
             else None
         ),
-        'created_at': order.created_at.isoformat().replace('+00:00', 'Z'),
+        'refund_wallet_transaction_public_id': (
+            str(refund_txn.public_id) if refund_txn is not None else None
+        ),
+        'refund_amount': f'{refund_txn.amount:.2f}' if refund_txn is not None else None,
+        'can_cancel': can_cancel,
+        'cancellation_deadline_at': cancellation_deadline_at,
+        'cancelled_at': _iso(order.cancelled_at),
+        'cancellation_reason': order.cancellation_reason or '',
+        'created_at': _iso(order.created_at),
     }
 
 
@@ -519,6 +611,7 @@ def serialize_admin_guest_meal_order(order: GuestMealOrder) -> dict:
     meal = getattr(order.subscription, 'meal', None)
     delivery = order.delivery
     zone = getattr(delivery, 'logistics_zone', None) if delivery is not None else None
+    refund_txn = order.refund_wallet_transaction if order.refund_wallet_transaction_id else None
     return {
         'public_id': str(order.public_id),
         'customer_public_id': str(customer.public_id),
@@ -545,7 +638,14 @@ def serialize_admin_guest_meal_order(order: GuestMealOrder) -> dict:
             if order.wallet_transaction_id
             else None
         ),
-        'created_at': order.created_at.isoformat().replace('+00:00', 'Z'),
+        'cancelled_at': _iso(order.cancelled_at),
+        'cancellation_reason': order.cancellation_reason or '',
+        'refund_wallet_transaction_public_id': (
+            str(refund_txn.public_id) if refund_txn is not None else None
+        ),
+        'refund_amount': f'{refund_txn.amount:.2f}' if refund_txn is not None else None,
+        'refund_status': 'refunded' if refund_txn is not None else None,
+        'created_at': _iso(order.created_at),
     }
 
 
@@ -556,6 +656,7 @@ def admin_guest_meal_queryset():
             'subscription__meal',
             'delivery__logistics_zone',
             'wallet_transaction',
+            'refund_wallet_transaction',
         )
         .all()
         .order_by('-service_date', '-created_at')
@@ -853,6 +954,121 @@ def create_guest_meal_order(
             'idempotent_replay': False,
         }
     )
+    return order, payload
+
+
+@transaction.atomic
+def cancel_customer_guest_meal_order(
+    customer,
+    order_public_id,
+    *,
+    reason: str = '',
+) -> tuple[GuestMealOrder, dict]:
+    """Atomically cancel a SCHEDULED Guest Meal before the meal-off deadline.
+
+    Refunds the original wallet debit into the recharge bucket with a stable
+    per-order idempotency key. Repeated cancels return the cancelled order
+    without issuing a second refund.
+    """
+    order = (
+        GuestMealOrder.objects.select_for_update()
+        .select_related(
+            'customer__user',
+            'subscription',
+            'subscription__meal',
+            'delivery',
+            'wallet_transaction',
+            'refund_wallet_transaction',
+        )
+        .filter(customer=customer, public_id=order_public_id)
+        .first()
+    )
+    if order is None:
+        raise GuestMealValidationError(
+            'Guest meal order not found.',
+            code='ORDER_NOT_FOUND',
+        )
+    if order.status == GuestMealOrder.Status.CANCELLED:
+        payload = serialize_guest_meal_order(order)
+        payload['idempotent_replay'] = True
+        return order, payload
+    if order.status != GuestMealOrder.Status.SCHEDULED:
+        raise GuestMealValidationError(
+            'Only scheduled guest meals can be cancelled.',
+            code='ORDER_NOT_CANCELLABLE',
+        )
+    if is_order_window_closed(order.service_date, order.meal_period):
+        raise GuestMealValidationError(
+            'Cancellation deadline for this meal has passed.',
+            code='CUTOFF_PASSED',
+        )
+
+    wallet = get_or_create_wallet(customer)
+    idempotency_key = f'guest-meal-refund:{order.public_id}'
+    refund_txn = (
+        WalletTransaction.objects.filter(
+            wallet=wallet,
+            idempotency_key=idempotency_key,
+        )
+        .order_by('created_at')
+        .first()
+    )
+    if refund_txn is None:
+        metadata = {
+            'purpose': 'guest_meal_refund',
+            'guest_meal_public_id': str(order.public_id),
+            'service_date': order.service_date.isoformat(),
+            'meal_period': order.meal_period,
+            'quantity': order.quantity,
+        }
+        try:
+            refund_txn = credit_wallet(
+                wallet,
+                order.total_amount,
+                type=WalletTransaction.Type.REFUND,
+                method=WalletTransaction.Method.MANUAL,
+                status=WalletTransaction.Status.COMPLETED,
+                note=(
+                    f'Guest meal refund {order.service_date.isoformat()} '
+                    f'{order.meal_period} x{order.quantity}'
+                ),
+                idempotency_key=idempotency_key,
+                metadata=metadata,
+                bucket='recharge',
+            )
+        except WalletFrozenError as exc:
+            raise GuestMealWalletError(
+                'Your wallet is frozen. The guest meal refund cannot be credited.',
+                code='WALLET_FROZEN',
+            ) from exc
+
+    order.status = GuestMealOrder.Status.CANCELLED
+    order.cancelled_at = timezone.now()
+    order.cancellation_reason = (reason or '').strip()
+    order.refund_wallet_transaction = refund_txn
+    order.save(
+        update_fields=[
+            'status',
+            'cancelled_at',
+            'cancellation_reason',
+            'refund_wallet_transaction',
+            'updated_at',
+        ]
+    )
+    order.refund_wallet_transaction = refund_txn
+
+    _emit_guest_meal_event(
+        'emit_guest_meal_order_cancelled',
+        customer=customer,
+        order=order,
+    )
+    _emit_guest_meal_event(
+        'emit_guest_meal_refunded',
+        customer=customer,
+        order=order,
+    )
+    payload = serialize_guest_meal_order(order)
+    payload['idempotent_replay'] = False
     return order, payload
 
 

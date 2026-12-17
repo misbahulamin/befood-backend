@@ -13,6 +13,27 @@ class TestMealDeliveryWindowsSerializer(serializers.Serializer):
     dinner = TestMealDeliveryWindowSerializer()
 
 
+class MealOrderPeriodWindowSerializer(serializers.Serializer):
+    period = serializers.CharField()
+    is_open = serializers.BooleanField()
+    deadline_at = serializers.CharField()
+    reason_code = serializers.CharField()
+    message_en = serializers.CharField()
+    message_bn = serializers.CharField()
+
+
+class MealOrderWindowSerializer(serializers.Serializer):
+    timezone = serializers.CharField()
+    business_date = serializers.CharField()
+    default_service_date = serializers.CharField(allow_null=True)
+    default_meal_period = serializers.CharField(allow_null=True)
+    periods = MealOrderPeriodWindowSerializer(many=True)
+    is_empty = serializers.BooleanField()
+    empty_reason_code = serializers.CharField(allow_null=True)
+    empty_message_en = serializers.CharField(allow_null=True)
+    empty_message_bn = serializers.CharField(allow_null=True)
+
+
 class TestMealEligibilitySerializer(serializers.Serializer):
     """Shape of ``eligibility_for_customer``."""
 
@@ -26,12 +47,18 @@ class TestMealEligibilitySerializer(serializers.Serializer):
     message_en = serializers.CharField(allow_null=True)
     currency = serializers.CharField()
     delivery_windows = TestMealDeliveryWindowsSerializer()
+    order_window = MealOrderWindowSerializer()
+    navigation_action = serializers.CharField()
+    active_order_public_id = serializers.CharField(allow_null=True)
+    address_completion_required = serializers.BooleanField()
+    incomplete_address_order_public_id = serializers.CharField(allow_null=True)
 
 
 class TestMealPackageSerializer(serializers.Serializer):
     public_id = serializers.UUIDField()
     name = serializers.CharField()
     meal_name = serializers.CharField()
+    is_default_for_test_meal = serializers.BooleanField(required=False)
 
 
 class TestMealQuoteRequestSerializer(serializers.Serializer):
@@ -60,13 +87,17 @@ class TestMealCreateSerializer(serializers.Serializer):
     service_date = serializers.DateField()
     meal_period = serializers.ChoiceField(choices=TestMealOrder.MealPeriod.choices)
     package_public_id = serializers.UUIDField()
-    address_public_id = serializers.UUIDField()
+    address_public_id = serializers.UUIDField(required=False, allow_null=True)
     special_instructions = serializers.CharField(
         required=False, allow_blank=True, max_length=2000
     )
     source_channel = serializers.CharField(
         required=False, allow_blank=True, max_length=64
     )
+
+
+class TestMealAssignAddressSerializer(serializers.Serializer):
+    address_public_id = serializers.UUIDField()
 
 
 class TestMealOrderAddressSerializer(serializers.Serializer):
@@ -96,6 +127,10 @@ class TestMealOrderSerializer(serializers.Serializer):
     delivery_window_start = serializers.CharField()
     delivery_window_end = serializers.CharField()
     address = TestMealOrderAddressSerializer()
+    address_assigned_at = serializers.CharField(allow_null=True)
+    address_completion_required = serializers.BooleanField()
+    can_cancel = serializers.BooleanField()
+    cancellation_deadline_at = serializers.CharField(allow_null=True)
     created_at = serializers.CharField(allow_null=True)
     delivered_at = serializers.CharField(allow_null=True)
     cancelled_at = serializers.CharField(allow_null=True)

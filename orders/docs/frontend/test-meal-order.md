@@ -1,6 +1,6 @@
 # Test Meal — Flutter Integration
 
-Backend-only contracts for the customer Test Meal funnel. No Flutter code ships in this change.
+Customer Test Meal funnel contracts for mobile. Prefer backend `order_window` defaults — never hardcode “tomorrow” or Meal OFF clock times.
 
 ## Auth
 
@@ -8,21 +8,23 @@ Backend-only contracts for the customer Test Meal funnel. No Flutter code ships 
 - Role: verified customer (`CUSTOMER` group + identity verified)
 - Base path: `/api/v1/test-meals/`
 
-## Recommended flow
+## Recommended flow (confirm-first)
 
-1. `GET /eligibility/` — gate CTA
-2. If eligible → `GET /packages/`
-3. User picks package + date + lunch/dinner → `POST /quote/`
-4. User selects owned serviceable address (`customer/addresses` existing APIs)
-5. `POST /orders/` with `Idempotency-Key`
-6. Show confirmation + history via `GET /orders/` / `GET /orders/{public_id}/`
-7. Optional: `POST /funnel-events/` for CTA clicks (never treat as an order)
+1. `GET /eligibility/` — gate CTA + read `order_window` defaults and `navigation_action`
+2. If `navigation_action=address_completion` → force address screen for `incomplete_address_order_public_id`
+3. If eligible and `navigation_action=order` → `GET /packages/` (preselect `is_default_for_test_meal`)
+4. Preselect `order_window.default_service_date` + `default_meal_period`; disable closed periods from `periods[]`
+5. Show menu/price preview via published menu + `POST /quote/`
+6. `POST /orders/` **without** requiring address (`address_public_id` optional) + `Idempotency-Key`
+7. On success: bilingual confirmation → navigate to address add/select for that `public_id`
+8. Block home/bottom/back until `POST /orders/{public_id}/address/` succeeds
+9. History via `GET /orders/`; cancel via `POST /orders/{public_id}/cancel/` when `can_cancel`
 
 ## Endpoints
 
 ### Eligibility
 
-`GET /api/v1/test-meals/eligibility/`
+`GET /api/v1/test-meals/eligibility/?package_public_id=<uuid>&service_date=YYYY-MM-DD`
 
 ```json
 {
@@ -38,11 +40,26 @@ Backend-only contracts for the customer Test Meal funnel. No Flutter code ships 
   "delivery_windows": {
     "lunch": {"start": "11:00", "end": "14:00"},
     "dinner": {"start": "19:30", "end": "22:30"}
-  }
+  },
+  "order_window": {
+    "timezone": "Asia/Dhaka",
+    "business_date": "2026-12-17",
+    "default_service_date": "2026-12-17",
+    "default_meal_period": "dinner",
+    "periods": [],
+    "is_empty": false,
+    "empty_reason_code": null,
+    "empty_message_en": null,
+    "empty_message_bn": null
+  },
+  "navigation_action": "order",
+  "active_order_public_id": null,
+  "address_completion_required": false,
+  "incomplete_address_order_public_id": null
 }
 ```
 
-When ineligible, show `message_bn` (required for `QUOTA_EXHAUSTED`).
+When ineligible, show `message_bn` (required for `QUOTA_EXHAUSTED`). See [meal-order-window-eligibility.md](../backend/meal-order-window-eligibility.md).
 
 ### Packages
 
@@ -53,10 +70,13 @@ When ineligible, show `message_bn` (required for `QUOTA_EXHAUSTED`).
   {
     "public_id": "…",
     "name": "Student Package",
-    "meal_name": "Student Package"
+    "meal_name": "Student Package",
+    "is_default_for_test_meal": true
   }
 ]
 ```
+
+Default package comes from `OrderWalletSettings.test_meal_default_package` (stable id), not display name.
 
 ### Quote
 
@@ -70,9 +90,9 @@ When ineligible, show `message_bn` (required for `QUOTA_EXHAUSTED`).
 }
 ```
 
-Response includes `meal_price`, `box_charge`, `total_price`, delivery window. Quote does **not** create an order. Do not send client prices as authoritative on create.
+Response includes `meal_price`, `box_charge`, `total_price`, delivery window. Quote does **not** create an order.
 
-### Create
+### Create (address optional)
 
 `POST /api/v1/test-meals/orders/`  
 Header: `Idempotency-Key: <uuid>`
@@ -82,54 +102,59 @@ Header: `Idempotency-Key: <uuid>`
   "service_date": "2026-11-17",
   "meal_period": "lunch",
   "package_public_id": "…",
-  "address_public_id": "…",
   "special_instructions": "Less spicy"
 }
 ```
 
-Success: `201` (or `200` with `idempotent_replay: true`).  
-Order is `confirmed` + `unpaid` + `manual`. Wallet balance is unchanged.
+Omit `address_public_id` to confirm without address. Success: `201` (or `200` with `idempotent_replay: true`).  
+Order is `confirmed` + `unpaid` + `manual`. Wallet unchanged. Missing address is **not** a pending status.
+
+### Assign address
+
+`POST /api/v1/test-meals/orders/{public_id}/address/`
+
+```json
+{ "address_public_id": "…" }
+```
+
+Sets `address_assigned_at`. Idempotent for the same address. Does not change `order_status`.
+
+### Cancel
+
+`POST /api/v1/test-meals/orders/{public_id}/cancel/`
+
+Optional `{ "reason": "…" }`. Allowed only before Lunch/Dinner OFF deadline (`can_cancel` / `cancellation_deadline_at` on list/detail).  
+Cancelled orders do **not** count toward lifetime quota (cancel restores remaining capacity).
 
 ### History
 
 - `GET /api/v1/test-meals/orders/?page=1&page_size=20`
 - `GET /api/v1/test-meals/orders/{public_id}/`
 
-Other customers' orders return `404`.
+Fields include `address_completion_required`, `address_assigned_at`, `can_cancel`, `cancellation_deadline_at`.
 
-### Funnel (optional)
+### Funnel / analytics (optional client)
 
-`POST /api/v1/test-meals/funnel-events/`
+Keep client funnel: `test_meal_started`, `test_meal_submitted`.  
+Server owns: `test_meal_order_confirmed`, `test_meal_address_pending`, `test_meal_address_completed`, `test_meal_order_cancelled`.
 
-```json
-{
-  "event_name": "cta_click",
-  "client_event_id": "device-local-id",
-  "correlation_id": "anon-session",
-  "metadata": {}
-}
-```
+## Error cheat sheet
 
-Duplicates return `200` with `created: false`. Clicks never create orders.
+| HTTP | `error_code` | UI hint |
+|------|--------------|---------|
+| 422 | `ACTIVE_SUBSCRIBER` | Hide order CTA |
+| 422 | `QUOTA_EXHAUSTED` | Show `message_bn` |
+| 422 | `CUTOFF_PASSED` | Refresh eligibility / disable period |
+| 422 | `ADDRESS_NOT_FOUND` | Pick another address |
+| 409 | `IDEMPOTENCY_CONFLICT` | New key or fix payload |
 
-## Error handling
+## Home CTA routing
 
-| Status | `error_code` examples | UI hint |
-|--------|------------------------|---------|
-| `401` | — | Login |
-| `403` | — | Verify account |
-| `409` | `IDEMPOTENCY_CONFLICT` | Retry with new key |
-| `422` | `ACTIVE_SUBSCRIBER`, `QUOTA_EXHAUSTED`, `CUTOFF_PASSED`, `INVALID_DATE`, `PRICE_UNAVAILABLE`, `ADDRESS_NOT_FOUND` | Show `detail` / `message_bn` |
+Use `navigation_action` from eligibility:
 
-```json
-{
-  "detail": "…",
-  "error_code": "QUOTA_EXHAUSTED"
-}
-```
-
-## UI states
-
-- Hide Test Meal CTA when `eligible=false` (or show subscribe CTA with Bengali message).
-- After create, payment remains unpaid until admin records cash — show “Pay on delivery / cash” style copy.
-- Keep showing past Test Meal history after the user later subscribes.
+| Action | Route |
+|--------|-------|
+| `address_completion` | Address screen for incomplete order |
+| `history` | History (active first) |
+| `order` | New order screen |
+| `history_quota_exhausted` | History + quota message |

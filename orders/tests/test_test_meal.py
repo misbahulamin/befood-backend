@@ -16,13 +16,16 @@ from rest_framework.test import APITestCase
 
 from meals.models import MealCategory
 from orders.models import (
+    MealOffSettings,
     OrderDelivery,
     OrderWalletSettings,
     TestMealFunnelEvent,
     TestMealOrder,
     TestMealPaymentEvent,
 )
-from orders.services.meal_demand import get_demand
+from analytics.models import UserActivityEvent
+from orders.services.delivery_logistics import LogisticsError, transition_logistics_status
+from orders.services.meal_demand import build_kitchen_requirement, get_demand
 from orders.services.order_delivery import mark_delivery
 from orders.services.subscription_service import subscribe_customer
 from orders.services import test_meal as test_meal_service
@@ -30,8 +33,11 @@ from orders.services.test_meal import (
     QUOTA_EXHAUSTED_BN,
     TestMealValidationError,
     _resolve_owned_address,
+    assign_test_meal_address,
     create_test_meal_order,
     eligibility_for_customer,
+    lifetime_quota_used,
+    test_cooking_quantities_by_package,
     transition_test_meal_order_status,
 )
 from service_area.services.verification import (
@@ -75,7 +81,7 @@ class TestMealOrderTests(APITestCase):
         self._tm_today_patcher.start()
         self.addCleanup(self._tm_today_patcher.stop)
         self._cutoff_patcher = patch(
-            'orders.services.test_meal.is_past_meal_cutoff',
+            'orders.services.test_meal.is_order_window_closed',
             return_value=False,
         )
         self._cutoff_patcher.start()
@@ -536,3 +542,425 @@ class TestMealOrderTests(APITestCase):
         )
         order.refresh_from_db()
         self.assertEqual(order.total_price, Decimal('69.84'))
+
+    def test_create_without_address_and_navigation_hint(self):
+        payload = self._create_payload()
+        payload.pop('address_public_id')
+        resp = self.client.post('/api/v1/test-meals/orders/', payload, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data['order_status'], 'confirmed')
+        self.assertIsNone(resp.data['address']['public_id'])
+        self.assertIsNone(resp.data['address_assigned_at'])
+        self.assertTrue(resp.data['address_completion_required'])
+        self.assertIsNotNone(resp.data['cancellation_deadline_at'])
+        self.assertTrue(resp.data['can_cancel'])
+
+        order = TestMealOrder.objects.get(public_id=resp.data['public_id'])
+        self.assertIsNone(order.address_id)
+        self.assertEqual(order.address_full_snapshot, '')
+        self.assertIsNone(order.address_assigned_at)
+        delivery = OrderDelivery.objects.get(test_meal_order=order)
+        self.assertEqual(delivery.status, OrderDelivery.DeliveryStatus.SCHEDULED)
+        self.assertIsNone(delivery.delivery_place_id)
+        self.assertEqual(delivery.delivery_full_address_snapshot, '')
+
+        eligibility = self.client.get('/api/v1/test-meals/eligibility/')
+        self.assertEqual(eligibility.status_code, status.HTTP_200_OK)
+        self.assertEqual(eligibility.data['navigation_action'], 'address_completion')
+        self.assertTrue(eligibility.data['address_completion_required'])
+        self.assertEqual(
+            eligibility.data['incomplete_address_order_public_id'],
+            str(order.public_id),
+        )
+
+    def test_idempotent_create_without_address(self):
+        payload = self._create_payload()
+        payload.pop('address_public_id')
+        first = self.client.post(
+            '/api/v1/test-meals/orders/',
+            payload,
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='no-address-key',
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        replay = self.client.post(
+            '/api/v1/test-meals/orders/',
+            payload,
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='no-address-key',
+        )
+        self.assertEqual(replay.status_code, status.HTTP_200_OK)
+        self.assertTrue(replay.data.get('idempotent_replay'))
+        self.assertEqual(replay.data['public_id'], first.data['public_id'])
+        self.assertEqual(TestMealOrder.objects.count(), 1)
+        self.assertEqual(OrderDelivery.objects.filter(test_meal_order__isnull=False).count(), 1)
+
+    def test_assign_address_idempotent_and_conflict(self):
+        order, _ = create_test_meal_order(
+            self.customer,
+            service_date=self.today,
+            meal_period='lunch',
+            package_public_id=self.plan.public_id,
+            address_public_id=None,
+            idempotency_key='assign-1',
+        )
+        first = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/address/',
+            {'address_public_id': str(self.place.public_id)},
+            format='json',
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertFalse(first.data['address_completion_required'])
+        self.assertIsNotNone(first.data['address_assigned_at'])
+        self.assertEqual(first.data['address']['public_id'], str(self.place.public_id))
+        self.assertEqual(first.data['address']['full_address'], 'House 1, Road 2')
+
+        order.refresh_from_db()
+        self.assertEqual(order.address_id, self.place.pk)
+        self.assertEqual(order.address_full_snapshot, 'House 1, Road 2')
+        self.assertIsNotNone(order.address_assigned_at)
+        delivery = OrderDelivery.objects.get(test_meal_order=order)
+        self.assertEqual(delivery.delivery_place_id, self.place.pk)
+        self.assertEqual(delivery.delivery_full_address_snapshot, 'House 1, Road 2')
+
+        retry = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/address/',
+            {'address_public_id': str(self.place.public_id)},
+            format='json',
+        )
+        self.assertEqual(retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(retry.data['address_assigned_at'], first.data['address_assigned_at'])
+
+        alt_place = CustomerDeliveryPlace.objects.create(
+            customer_profile=self.customer,
+            label='Office',
+            full_address='Office address',
+            area='Agrabad',
+            city='Chittagong',
+            latitude=Decimal('22.330000'),
+            longitude=Decimal('91.830000'),
+        )
+        conflict = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/address/',
+            {'address_public_id': str(alt_place.public_id)},
+            format='json',
+        )
+        self.assertEqual(conflict.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(conflict.data['error_code'], 'ADDRESS_ALREADY_ASSIGNED')
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.other_token.key}')
+        denied = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/address/',
+            {'address_public_id': str(self.other_place.public_id)},
+            format='json',
+        )
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_customer_cancel_before_deadline_frees_quota(self):
+        order, _ = self._create_via_service(key='cancel-1')
+        resp = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['order_status'], 'cancelled')
+        self.assertFalse(resp.data['can_cancel'])
+        self.assertIsNotNone(resp.data['cancelled_at'])
+
+        order.refresh_from_db()
+        self.assertEqual(order.order_status, TestMealOrder.OrderStatus.CANCELLED)
+        self.assertIsNotNone(order.cancelled_at)
+        delivery = OrderDelivery.objects.get(test_meal_order=order)
+        self.assertEqual(delivery.status, OrderDelivery.DeliveryStatus.SKIPPED)
+        self.assertEqual(delivery.skip_source, OrderDelivery.SkipSource.CUSTOMER)
+        # Sole cancelled order must not consume lifetime quota.
+        self.assertEqual(lifetime_quota_used(self.customer), 0)
+
+    def test_one_confirmed_and_one_cancelled_leaves_remaining_quota(self):
+        confirmed, _ = self._create_via_service(key='mixed-confirmed')
+        cancelled, _ = self._create_via_service(
+            key='mixed-cancelled',
+            meal_period='dinner',
+        )
+        cancel_resp = self.client.post(
+            f'/api/v1/test-meals/orders/{cancelled.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(cancel_resp.status_code, status.HTTP_200_OK)
+
+        eligibility = eligibility_for_customer(self.customer)
+        self.assertEqual(eligibility['quota_used'], 1)
+        self.assertEqual(eligibility['quota_remaining'], 1)
+        self.assertTrue(eligibility['eligible'])
+        self.assertIsNone(eligibility['reason'])
+        self.assertEqual(lifetime_quota_used(self.customer), 1)
+
+        # Create must still be allowed with one non-cancelled + one cancelled.
+        create_resp = self.client.post(
+            '/api/v1/test-meals/orders/',
+            self._create_payload(
+                service_date=(self.today + timedelta(days=1)).isoformat(),
+            ),
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='mixed-create',
+        )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        confirmed.refresh_from_db()
+        self.assertEqual(confirmed.order_status, TestMealOrder.OrderStatus.CONFIRMED)
+
+    def test_failed_order_still_consumes_quota(self):
+        order, _ = self._create_via_service(key='failed-quota')
+        transition_test_meal_order_status(
+            order,
+            to_status=TestMealOrder.OrderStatus.FAILED,
+            reason='Kitchen failure',
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.order_status, TestMealOrder.OrderStatus.FAILED)
+        self.assertEqual(lifetime_quota_used(self.customer), 1)
+
+        eligibility = eligibility_for_customer(self.customer)
+        self.assertEqual(eligibility['quota_used'], 1)
+        self.assertEqual(eligibility['quota_remaining'], 1)
+        self.assertTrue(eligibility['eligible'])
+
+    def test_customer_cancel_at_or_after_deadline_rejected(self):
+        order, _ = self._create_via_service(key='cancel-deadline')
+        with patch('orders.services.test_meal.is_order_window_closed', return_value=True):
+            resp = self.client.post(
+                f'/api/v1/test-meals/orders/{order.public_id}/cancel/',
+                {},
+                format='json',
+            )
+            detail = self.client.get(f'/api/v1/test-meals/orders/{order.public_id}/')
+        self.assertEqual(resp.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(resp.data['error_code'], 'CUTOFF_PASSED')
+        self.assertFalse(detail.data['can_cancel'])
+        order.refresh_from_db()
+        self.assertEqual(order.order_status, TestMealOrder.OrderStatus.CONFIRMED)
+
+    def test_customer_cancel_non_cancellable_status_rejected(self):
+        order, _ = self._create_via_service(key='cancel-delivered')
+        transition_test_meal_order_status(
+            order,
+            to_status=TestMealOrder.OrderStatus.DELIVERED,
+        )
+        resp = self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(resp.data['error_code'], 'ORDER_NOT_CANCELLABLE')
+
+        order2, _ = self._create_via_service(key='cancel-twice', meal_period='dinner')
+        first = self.client.post(
+            f'/api/v1/test-meals/orders/{order2.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        second = self.client.post(
+            f'/api/v1/test-meals/orders/{order2.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(second.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+    def test_kitchen_includes_null_address_and_dispatch_requires_address(self):
+        order, _ = create_test_meal_order(
+            self.customer,
+            service_date=self.today,
+            meal_period='lunch',
+            package_public_id=self.plan.public_id,
+            address_public_id=None,
+            idempotency_key='kitchen-null-address',
+        )
+        cooking = test_cooking_quantities_by_package(
+            service_date=self.today,
+            meal_period='lunch',
+        )
+        self.assertEqual(cooking.get(self.plan.pk), 1)
+        kitchen = build_kitchen_requirement(self.today, 'lunch')
+        self.assertEqual(kitchen['test_meal_count'], 1)
+
+        delivery = OrderDelivery.objects.get(test_meal_order=order)
+        with self.assertRaises(LogisticsError) as ctx:
+            transition_logistics_status(
+                delivery,
+                OrderDelivery.LogisticsStatus.OUT_FOR_DELIVERY,
+            )
+        self.assertEqual(ctx.exception.code, 'MISSING_DELIVERY_ADDRESS')
+        order.refresh_from_db()
+        self.assertEqual(order.order_status, TestMealOrder.OrderStatus.CONFIRMED)
+
+        assign_test_meal_address(
+            self.customer,
+            order.public_id,
+            self.place.public_id,
+        )
+        delivery.refresh_from_db()
+        updated = transition_logistics_status(
+            delivery,
+            OrderDelivery.LogisticsStatus.OUT_FOR_DELIVERY,
+        )
+        self.assertEqual(
+            updated.logistics_status,
+            OrderDelivery.LogisticsStatus.OUT_FOR_DELIVERY,
+        )
+
+    def test_packages_default_flag_uses_config_not_display_name(self):
+        student_named = MealCategory.objects.create(
+            meal_name='Student',
+            description='Named Student but not configured',
+            meal_thumbnail=make_test_image(name='student.jpg'),
+            meal_period=MealCategory.MealPeriod.BOTH,
+            total_price=Decimal('1800.00'),
+            is_active=True,
+            is_subscribable=True,
+        )
+        settings_obj = OrderWalletSettings.load()
+        settings_obj.test_meal_default_package = self.plan
+        settings_obj.save()
+
+        resp = self.client.get('/api/v1/test-meals/packages/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        by_id = {row['public_id']: row for row in resp.data}
+        self.assertTrue(by_id[str(self.plan.public_id)]['is_default_for_test_meal'])
+        self.assertFalse(
+            by_id[str(student_named.public_id)]['is_default_for_test_meal']
+        )
+
+        settings_obj.test_meal_default_package = self.inactive_plan
+        settings_obj.save()
+        resp2 = self.client.get('/api/v1/test-meals/packages/')
+        self.assertFalse(any(row['is_default_for_test_meal'] for row in resp2.data))
+
+    def test_admin_test_meal_address_completion_and_cancel_fields(self):
+        order, _ = create_test_meal_order(
+            self.customer,
+            service_date=self.today,
+            meal_period='lunch',
+            package_public_id=self.plan.public_id,
+            address_public_id=None,
+            idempotency_key='admin-address',
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+        detail = self.client.get(
+            f'/api/v1/web/orders/test-meals/orders/{order.public_id}/'
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertFalse(detail.data['address_added'])
+        self.assertIsNone(detail.data['address_assigned_at'])
+        self.assertEqual(detail.data['confirmed_at'], detail.data['created_at'])
+        self.assertEqual(detail.data['order_status'], 'confirmed')
+
+        assign_test_meal_address(
+            self.customer,
+            order.public_id,
+            self.place.public_id,
+        )
+        detail2 = self.client.get(
+            f'/api/v1/web/orders/test-meals/orders/{order.public_id}/'
+        )
+        self.assertTrue(detail2.data['address_added'])
+        self.assertIsNotNone(detail2.data['address_assigned_at'])
+        self.assertEqual(detail2.data['order_status'], 'confirmed')
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
+        self.client.post(
+            f'/api/v1/test-meals/orders/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+        detail3 = self.client.get(
+            f'/api/v1/web/orders/test-meals/orders/{order.public_id}/'
+        )
+        self.assertEqual(detail3.data['order_status'], 'cancelled')
+        self.assertIsNotNone(detail3.data['cancelled_at'])
+        self.assertEqual(detail3.data['cancellation_reason'], 'Customer cancelled')
+
+    def test_eligibility_exposes_order_window_in_business_timezone(self):
+        meal_off = MealOffSettings.load()
+        meal_off.timezone = 'Asia/Dhaka'
+        meal_off.lunch_off_time = datetime(2000, 1, 1, 2, 0).time()
+        meal_off.dinner_off_time = datetime(2000, 1, 1, 15, 0).time()
+        meal_off.save()
+        resp = self.client.get('/api/v1/test-meals/eligibility/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        window = resp.data['order_window']
+        self.assertEqual(window['timezone'], 'Asia/Dhaka')
+        self.assertEqual(window['business_date'], self.today.isoformat())
+        self.assertEqual(window['default_service_date'], self.today.isoformat())
+        self.assertEqual(window['default_meal_period'], 'dinner')
+        by_period = {row['period']: row for row in window['periods']}
+        self.assertFalse(by_period['lunch']['is_open'])
+        self.assertEqual(by_period['lunch']['reason_code'], 'DEADLINE_PASSED')
+        self.assertEqual(
+            by_period['lunch']['deadline_at'],
+            f'{self.today.isoformat()}T02:00:00+06:00',
+        )
+        self.assertTrue(by_period['dinner']['is_open'])
+        self.assertEqual(by_period['dinner']['reason_code'], 'OPEN')
+
+    def test_test_meal_analytics_emitted_on_create_assign_cancel(self):
+        payload = self._create_payload()
+        payload.pop('address_public_id')
+        created = self.client.post(
+            '/api/v1/test-meals/orders/',
+            payload,
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='analytics-flow',
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        public_id = created.data['public_id']
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='test_meal_order_confirmed'
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='test_meal_address_pending'
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='test_meal_address_completed'
+            ).count(),
+            0,
+        )
+
+        self.client.post(
+            f'/api/v1/test-meals/orders/{public_id}/address/',
+            {'address_public_id': str(self.place.public_id)},
+            format='json',
+        )
+        self.client.post(
+            f'/api/v1/test-meals/orders/{public_id}/address/',
+            {'address_public_id': str(self.place.public_id)},
+            format='json',
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='test_meal_address_completed'
+            ).count(),
+            1,
+        )
+
+        self.client.post(
+            f'/api/v1/test-meals/orders/{public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='test_meal_order_cancelled'
+            ).count(),
+            1,
+        )

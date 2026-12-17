@@ -15,6 +15,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
+from analytics.models import UserActivityEvent
 from meals.models import MealCategory
 from orders.models import GuestMealOrder, OrderDelivery, OrderWalletSettings
 from orders.services.guest_meal import (
@@ -68,7 +69,7 @@ class GuestMealOrderTests(APITestCase):
         self._guest_today_patcher.start()
         self.addCleanup(self._guest_today_patcher.stop)
         self._cutoff_patcher = patch(
-            'orders.services.guest_meal.is_past_meal_cutoff',
+            'orders.services.guest_meal.is_order_window_closed',
             return_value=False,
         )
         self._cutoff_patcher.start()
@@ -349,7 +350,7 @@ class GuestMealOrderTests(APITestCase):
         self.assertEqual(ctx.exception.code, 'UNSUPPORTED_MEAL_PERIOD')
         self.assertEqual(lunch_sub.status, lunch_sub.Status.ACTIVE)
 
-        with patch('orders.services.guest_meal.is_past_meal_cutoff', return_value=True):
+        with patch('orders.services.guest_meal.is_order_window_closed', return_value=True):
             with self.assertRaises(GuestMealNotEligibleError) as cut:
                 create_guest_meal_order(
                     self.customer,
@@ -648,6 +649,138 @@ class GuestMealOrderTests(APITestCase):
         dinner = self._dinner_delivery()
         self.assertTrue(can_meal_off(dinner))
 
+    def test_customer_cancel_refunds_wallet_idempotently(self):
+        order, _ = self._create(quantity=2, key='cancel-refund-1')
+        wallet = get_or_create_wallet(self.customer)
+        wallet.refresh_from_db()
+        balance_after_order = wallet.balance
+        self.assertEqual(order.total_amount, Decimal('140.00'))
+
+        resp = self.client.post(
+            f'/api/v1/guest-meals/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['status'], GuestMealOrder.Status.CANCELLED)
+        self.assertIsNotNone(resp.data['cancelled_at'])
+        refund_public_id = resp.data['refund_wallet_transaction_public_id']
+        self.assertIsNotNone(refund_public_id)
+        self.assertEqual(resp.data['refund_amount'], '140.00')
+        self.assertFalse(resp.data['can_cancel'])
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, GuestMealOrder.Status.CANCELLED)
+        self.assertIsNotNone(order.cancelled_at)
+        self.assertIsNotNone(order.refund_wallet_transaction_id)
+        refund_txn = order.refund_wallet_transaction
+        self.assertEqual(refund_txn.type, WalletTransaction.Type.REFUND)
+        self.assertEqual(refund_txn.direction, WalletTransaction.Direction.CREDIT)
+        self.assertEqual(refund_txn.amount, Decimal('140.00'))
+        self.assertEqual(
+            refund_txn.idempotency_key,
+            f'guest-meal-refund:{order.public_id}',
+        )
+        self.assertEqual(refund_txn.metadata.get('purpose'), 'guest_meal_refund')
+
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, balance_after_order + Decimal('140.00'))
+        self.assertEqual(wallet.recharge_balance, Decimal('1000.00'))
+
+        # Cancelled Guest Meals are excluded from monthly quota and demand.
+        self.assertEqual(guest_usage_summary(self.customer)['used_quantity'], 0)
+        self.assertEqual(get_demand(self.today, 'lunch').guest_meal_count, 0)
+
+        # Retry is idempotent and does not issue a second refund.
+        retry = self.client.post(
+            f'/api/v1/guest-meals/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(retry.status_code, status.HTTP_200_OK)
+        self.assertTrue(retry.data.get('idempotent_replay'))
+        self.assertEqual(retry.data['public_id'], str(order.public_id))
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, balance_after_order + Decimal('140.00'))
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                wallet=wallet,
+                idempotency_key=f'guest-meal-refund:{order.public_id}',
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            WalletTransaction.objects.filter(
+                wallet=wallet,
+                type=WalletTransaction.Type.REFUND,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(
+                event_name='guest_meal_order_cancelled'
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            UserActivityEvent.objects.filter(event_name='guest_meal_refunded').count(),
+            1,
+        )
+
+    def test_customer_cancel_at_or_after_deadline_rejected(self):
+        order, _ = self._create(quantity=1, key='cancel-deadline-guest')
+        wallet = get_or_create_wallet(self.customer)
+        wallet.refresh_from_db()
+        before = wallet.balance
+        with patch(
+            'orders.services.guest_meal.is_order_window_closed',
+            return_value=True,
+        ):
+            resp = self.client.post(
+                f'/api/v1/guest-meals/{order.public_id}/cancel/',
+                {},
+                format='json',
+            )
+        self.assertEqual(resp.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(resp.data['error_code'], 'CUTOFF_PASSED')
+        order.refresh_from_db()
+        self.assertEqual(order.status, GuestMealOrder.Status.SCHEDULED)
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, before)
+
+    def test_delivered_guest_meal_cancel_rejected(self):
+        order, _ = self._create(quantity=1, key='cancel-delivered-guest')
+        order.status = GuestMealOrder.Status.DELIVERED
+        order.save(update_fields=['status', 'updated_at'])
+        resp = self.client.post(
+            f'/api/v1/guest-meals/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(resp.data['error_code'], 'ORDER_NOT_CANCELLABLE')
+
+    def test_guest_serializer_cancel_flags_and_usage_order_window(self):
+        order, _ = self._create(quantity=1, key='flags-guest')
+        detail = self.client.get(f'/api/v1/guest-meals/{order.public_id}/')
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertTrue(detail.data['can_cancel'])
+        self.assertIsNotNone(detail.data['cancellation_deadline_at'])
+        self.assertIsNone(detail.data['cancelled_at'])
+
+        with patch(
+            'orders.services.guest_meal.is_order_window_closed',
+            return_value=True,
+        ):
+            detail_closed = self.client.get(f'/api/v1/guest-meals/{order.public_id}/')
+        self.assertFalse(detail_closed.data['can_cancel'])
+
+        usage = self.client.get('/api/v1/guest-meals/usage/')
+        self.assertEqual(usage.status_code, status.HTTP_200_OK)
+        self.assertIn('order_window', usage.data)
+        self.assertEqual(usage.data['order_window']['timezone'], 'Asia/Dhaka')
+        self.assertIn('periods', usage.data['order_window'])
+
 
 @override_settings(
     MEDIA_ROOT='test_media',
@@ -671,7 +804,7 @@ class GuestMealConcurrencyTests(TransactionTestCase):
         self._guest_today_patcher.start()
         self.addCleanup(self._guest_today_patcher.stop)
         self._cutoff_patcher = patch(
-            'orders.services.guest_meal.is_past_meal_cutoff',
+            'orders.services.guest_meal.is_order_window_closed',
             return_value=False,
         )
         self._cutoff_patcher.start()
@@ -823,3 +956,23 @@ class AdminGuestMealApiTests(GuestMealOrderTests):
     def test_customer_token_denied_for_admin_guest_meals(self):
         denied = self.client.get('/api/v1/web/orders/guest-meals/')
         self.assertIn(denied.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+    def test_admin_guest_meal_cancel_and_refund_fields(self):
+        order, _ = self._create(quantity=1, key='admin-guest-cancel')
+        cancelled = self.client.post(
+            f'/api/v1/guest-meals/{order.public_id}/cancel/',
+            {'reason': 'changed mind'},
+            format='json',
+        )
+        self.assertEqual(cancelled.status_code, status.HTTP_200_OK)
+
+        detail = self.admin_client.get(
+            f'/api/v1/web/orders/guest-meals/{order.public_id}/'
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data['status'], GuestMealOrder.Status.CANCELLED)
+        self.assertIsNotNone(detail.data['cancelled_at'])
+        self.assertEqual(detail.data['cancellation_reason'], 'changed mind')
+        self.assertIsNotNone(detail.data['refund_wallet_transaction_public_id'])
+        self.assertEqual(detail.data['refund_amount'], '70.00')
+        self.assertEqual(detail.data['refund_status'], 'refunded')

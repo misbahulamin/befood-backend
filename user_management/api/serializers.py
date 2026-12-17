@@ -35,6 +35,25 @@ class CustomerRegistrationSerializer(serializers.Serializer):
     referral_code = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, max_length=16, default=''
     )
+    # Optional product-analytics attribution (does not change required email/password set).
+    registration_source = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=32,
+        default='',
+    )
+    utm_source = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    utm_medium = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    utm_campaign = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    utm_term = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    utm_content = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    referral_source = serializers.CharField(
+        required=False, allow_blank=True, max_length=128, default=''
+    )
+    device_os = serializers.CharField(required=False, allow_blank=True, max_length=64, default='')
+    app_version = serializers.CharField(required=False, allow_blank=True, max_length=64, default='')
+    browser = serializers.CharField(required=False, allow_blank=True, max_length=128, default='')
+    installation_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
     def validate_phone(self, value):
         if value in (None, ''):
@@ -96,6 +115,10 @@ class CustomerRegistrationSerializer(serializers.Serializer):
                     ]
                 }
             )
+        from analytics.services.attribution import extract_attribution_fields
+
+        attribution = extract_attribution_fields(attrs, request=request)
+        attrs.update(attribution)
         return attrs
 
     def create(self, validated_data):

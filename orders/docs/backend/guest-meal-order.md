@@ -33,11 +33,14 @@ Auth: verified customer JWT/token. Scope is always the authenticated customer.
 
 | Method | Path | Side effects |
 |--------|------|----------------|
-| `GET` | `/api/v1/guest-meals/usage/` | None |
+| `GET` | `/api/v1/guest-meals/usage/` | None (includes nested `order_window`) |
 | `POST` | `/api/v1/guest-meals/preview/` | None (quote only) |
 | `POST` | `/api/v1/guest-meals/` | Debit + create |
 | `GET` | `/api/v1/guest-meals/` | Paginated list |
 | `GET` | `/api/v1/guest-meals/{public_id}/` | Detail |
+| `POST` | `/api/v1/guest-meals/{public_id}/cancel/` | Cancel + wallet refund (idempotent) |
+
+See also [meal-order-window-eligibility.md](./meal-order-window-eligibility.md).
 
 ### Request body (preview / create)
 
@@ -65,9 +68,22 @@ Clients MUST NOT send prices, balances, subscription ids, or monthly used counts
   "calendar_month": "2026-09",
   "monthly_limit": 10,
   "used_quantity": 6,
-  "remaining_quantity": 4
+  "remaining_quantity": 4,
+  "order_window": {
+    "timezone": "Asia/Dhaka",
+    "business_date": "2026-09-30",
+    "default_service_date": "2026-09-30",
+    "default_meal_period": "lunch",
+    "periods": [],
+    "is_empty": false,
+    "empty_reason_code": null,
+    "empty_message_en": null,
+    "empty_message_bn": null
+  }
 }
 ```
+
+`order_window.periods` carries Lunch/Dinner `is_open`, `deadline_at`, and bilingual reason messages.
 
 ### Pricing
 
@@ -83,7 +99,7 @@ Snapshots on `GuestMealOrder`: `base_meal_price`, `box_price`, `unit_price`, `to
 1. Active subscription
 2. `date >= business_today` (Asia/Dhaka)
 3. `meal_period` covered by subscription preference
-4. Not past meal-off cutoff (`is_past_meal_cutoff`)
+4. Not past Test/Guest order-window cutoff (`is_order_window_closed`: closed when `now >=` Meal OFF deadline)
 5. Regular meal for that date/period is **not** personal Meal-OFF (`OrderDelivery` `skipped` + `skip_source=customer`). Lunch/dinner are independent. Admin/system skips are **not** `PERSONAL_MEAL_OFF` (create still requires a `scheduled` stop → `DELIVERY_UNAVAILABLE` when the stop is not scheduled).
 6. Published slot with non-null final price
 7. Quantity ≥ 1 and ≤ per-request max (10); remaining monthly capacity
@@ -91,7 +107,21 @@ Snapshots on `GuestMealOrder`: `base_meal_price`, `box_price`, `unit_price`, `to
 9. Wallet not frozen / sufficient spendable funds for debit
 10. Resolvable subscription `OrderDelivery` stop (create rejects before debit if missing → `DELIVERY_UNAVAILABLE`; successful creates never persist `delivery=null`)
 
-**Meal-OFF interaction (v1, no cancel/refund):** customer Meal-OFF is blocked while scheduled Guest Meals exist for the same slot (`can_meal_off=false` / Meal-OFF API error). Do not silently cancel or refund Guest Meals.
+**Meal-OFF interaction:** customer Meal-OFF is blocked while scheduled Guest Meals exist for the same slot (`can_meal_off=false` / Meal-OFF API error).
+
+### Customer cancel
+
+`POST /api/v1/guest-meals/{public_id}/cancel/`
+
+| Rule | Behavior |
+|------|----------|
+| Window | Allowed only while order-window is open (`now <` deadline); reject at/after deadline |
+| Status | Only `scheduled`; delivered/cancelled rejected |
+| Wallet | Exactly one `REFUND` credit for `total_amount` (idempotent; no duplicate refund on retry) |
+| Quota | Cancelled quantity leaves countable statuses, so monthly used decreases |
+| Demand | Cancelled boxes are excluded from cooking/demand counts |
+
+List/detail include `can_cancel` and `cancellation_deadline_at`.
 
 ### Wallet debit vs floor (policy note)
 

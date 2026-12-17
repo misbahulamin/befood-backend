@@ -16,6 +16,8 @@ SUPPORT_AUTO_REPLY_RUNNER="${PROJECT_DIR}/scripts/cron/run_support_auto_replies.
 MONTHLY_DELIVERY_FEE_RUNNER="${PROJECT_DIR}/scripts/cron/run_monthly_delivery_fee_billing.sh"
 LONG_MEAL_BLOCK_CANCEL_RUNNER="${PROJECT_DIR}/scripts/cron/run_cancel_long_meal_block_subscriptions.sh"
 AUTO_MEAL_SKIP_RUNNER="${PROJECT_DIR}/scripts/cron/run_auto_skip_low_balance_meals.sh"
+ANALYTICS_AGG_RUNNER="${PROJECT_DIR}/scripts/cron/run_aggregate_user_analytics.sh"
+ANALYTICS_PURGE_RUNNER="${PROJECT_DIR}/scripts/cron/run_purge_user_analytics_events.sh"
 
 BEGIN_MARK="# BEGIN BEFOOD-MANAGED"
 END_MARK="# END BEFOOD-MANAGED"
@@ -29,17 +31,21 @@ chmod +x "${SUPPORT_AUTO_REPLY_RUNNER}" 2>/dev/null || true
 chmod +x "${MONTHLY_DELIVERY_FEE_RUNNER}" 2>/dev/null || true
 chmod +x "${LONG_MEAL_BLOCK_CANCEL_RUNNER}" 2>/dev/null || true
 chmod +x "${AUTO_MEAL_SKIP_RUNNER}" 2>/dev/null || true
+chmod +x "${ANALYTICS_AGG_RUNNER}" 2>/dev/null || true
+chmod +x "${ANALYTICS_PURGE_RUNNER}" 2>/dev/null || true
 chmod +x "${SCRIPT_DIR}/install_managed_cron.sh" 2>/dev/null || true
 
 # UTC crontab hours (Asia/Dhaka business → UTC):
 #   Lunch 15:00 BD → 09:00 UTC | Dinner 23:00 BD → 17:00 UTC
 #   Wallet 08:00 BD → 02:00 UTC | Wallet 20:00 BD → 14:00 UTC
-#   Unassigned digest 18:00 BD → 12:00 UTC | 22:00 BD → 16:00 UTC
+#   Unassigned digest: every minute UTC (gates on meal_off_deadline + 5m per period)
 #   Subscription delivery ensure 04:00 BD → 22:00 UTC
 #   Support auto-reply: every minute UTC (delay skew ±1 min acceptable)
 #   Monthly delivery fee: 08:30/14:30/18:30 BD → 02:30/08:30/12:30 UTC
 #   Long meal-block cancel: every minute UTC (gates on dinner_off_time - 1h)
 #   Auto meal-skip: every minute UTC (gates on meal_off_deadline + 10m per period)
+#   User analytics daily aggregate: 02:30 BD → 20:30 UTC (previous day)
+#   Raw analytics event purge: weekly Sun 09:00 BD → 03:00 UTC
 MANAGED_BLOCK=$(cat <<EOF
 ${BEGIN_MARK}
 # Host cron timezone: UTC
@@ -50,9 +56,8 @@ ${BEGIN_MARK}
 # Wallet low-balance reminder + meal-stop + admin summary.
 0 2 * * * ${WALLET_THRESHOLD_RUNNER}
 0 14 * * * ${WALLET_THRESHOLD_RUNNER}
-# Active subscribers missing delivery_sub_location (admin digest).
-0 12 * * * ${UNASSIGNED_DIGEST_RUNNER} evening
-0 16 * * * ${UNASSIGNED_DIGEST_RUNNER} night
+# Unassigned delivery digest (gates on meal_off + 5m; lunch/dinner independent).
+* * * * * ${UNASSIGNED_DIGEST_RUNNER}
 # Rolling-horizon subscription delivery ensure (safety net after publish).
 0 22 * * * ${ENSURE_DELIVERIES_RUNNER}
 # Support delayed auto-reply processor (every minute).
@@ -65,6 +70,10 @@ ${BEGIN_MARK}
 * * * * * ${LONG_MEAL_BLOCK_CANCEL_RUNNER}
 # Auto system-skip low-balance blocked scheduled meals (gates on cutoff + 10m).
 * * * * * ${AUTO_MEAL_SKIP_RUNNER}
+# Product analytics daily aggregates (previous Asia/Dhaka day).
+30 20 * * * ${ANALYTICS_AGG_RUNNER}
+# Product analytics raw-event retention purge (weekly).
+0 3 * * 0 ${ANALYTICS_PURGE_RUNNER}
 ${END_MARK}
 EOF
 )
@@ -91,6 +100,7 @@ echo "  Support auto-reply: every minute UTC"
 echo "  Monthly delivery-fee billing: 02:30/08:30/12:30 UTC (= 08:30/14:30/18:30 Asia/Dhaka)"
 echo "  Long meal-block cancel: every minute UTC (gates on MealOffSettings dinner_off - 1h)"
 echo "  Auto meal-skip: every minute UTC (gates on MealOffSettings cutoff + 10m)"
+echo "  User analytics aggregate: 20:30 UTC (= 02:30 Asia/Dhaka next day)"
 echo "  CRON_TZ is not used (host cron is UTC)."
 echo "Project: ${PROJECT_DIR}"
 crontab -l | sed -n "/${BEGIN_MARK}/,/${END_MARK}/p"

@@ -1,0 +1,19 @@
+---
+description: New customer features must update analytics catalog + tracking together
+globs:
+  - analytics/**
+  - "**/befood_mobile/lib/**"
+  - "**/befood-frontend/src/**"
+alwaysApply: false
+---
+
+# Analytics tracking checklist
+
+When adding or changing a customer-facing feature (Flutter primary, React legacy secondary):
+
+1. Add/confirm the `event_name` in `analytics/catalog.py` and `analytics/docs/frontend/event-catalog.md`.
+2. Mirror the name in Flutter `AnalyticsEventNames` and (if needed) React `ANALYTICS_EVENTS`.
+3. Wire a real call site (`trackAnalyticsEvent` / `track`) — route observation alone is not enough for clicks/impressions/funnel steps.
+4. Use `flow_id` for subscription/recharge attempt stages; never send payment numbers, PINs, chat bodies, or full addresses.
+5. Update `analytics/docs/frontend/event-catalog-status.md` and `screen-feature-inventory.md`.
+6. Add/extend unit tests proving the event is enqueued (not catalog-only).

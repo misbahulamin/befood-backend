@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from orders.api.guest_meal_serializers import (
+    GuestMealCancelRequestSerializer,
     GuestMealOrderSerializer,
     GuestMealPreviewResponseSerializer,
     GuestMealRequestSerializer,
@@ -18,6 +19,7 @@ from orders.services.guest_meal import (
     GuestMealQuotaError,
     GuestMealValidationError,
     GuestMealWalletError,
+    cancel_customer_guest_meal_order,
     create_guest_meal_order,
     guest_usage_summary,
     preview_guest_meal,
@@ -35,6 +37,8 @@ class GuestMealPagination(PageNumberPagination):
 
 def _guest_meal_error_response(exc: GuestMealError) -> Response:
     payload = {'detail': str(exc), 'error_code': getattr(exc, 'code', 'GUEST_MEAL_ERROR')}
+    if getattr(exc, 'code', None) == 'ORDER_NOT_FOUND':
+        return Response(payload, status=status.HTTP_404_NOT_FOUND)
     if isinstance(exc, GuestMealValidationError) and exc.code == 'IDEMPOTENCY_CONFLICT':
         return Response(payload, status=status.HTTP_409_CONFLICT)
     if isinstance(
@@ -156,7 +160,12 @@ class GuestMealListCreateView(APIView):
     def get(self, request):
         qs = (
             GuestMealOrder.objects.filter(customer=request.user.customer_profile)
-            .select_related('subscription', 'delivery', 'wallet_transaction')
+            .select_related(
+                'subscription',
+                'delivery',
+                'wallet_transaction',
+                'refund_wallet_transaction',
+            )
             .order_by('-created_at', '-id')
         )
         paginator = self.pagination_class()
@@ -255,9 +264,48 @@ class GuestMealDetailView(APIView):
                 customer=request.user.customer_profile,
                 public_id=public_id,
             )
-            .select_related('subscription', 'delivery', 'wallet_transaction')
+            .select_related(
+                'subscription',
+                'delivery',
+                'wallet_transaction',
+                'refund_wallet_transaction',
+            )
             .first()
         )
         if order is None:
             return Response({'detail': 'Guest meal not found.'}, status=status.HTTP_404_NOT_FOUND)
         return Response(serialize_guest_meal_order(order))
+
+
+class GuestMealCancelView(APIView):
+    permission_classes = [IsVerifiedCustomer]
+
+    @extend_schema(
+        tags=[GUEST_MEAL_TAG],
+        summary='Cancel own guest meal order before the meal-off deadline',
+        description=(
+            'Cancels a SCHEDULED guest meal before the meal-period Meal OFF deadline. '
+            'Atomically marks the order cancelled and refunds total_amount into the '
+            'recharge bucket. Repeating the cancel returns success without a second refund.'
+        ),
+        request=GuestMealCancelRequestSerializer,
+        responses={
+            200: GuestMealOrderSerializer,
+            401: OpenApiResponse(description='Authentication required'),
+            403: OpenApiResponse(description='Verified customer required'),
+            404: OpenApiResponse(description='Not found'),
+            422: OpenApiResponse(description='Non-cancellable status or deadline passed'),
+        },
+    )
+    def post(self, request, public_id):
+        serializer = GuestMealCancelRequestSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        try:
+            _order, payload = cancel_customer_guest_meal_order(
+                request.user.customer_profile,
+                public_id,
+                reason=serializer.validated_data.get('reason', ''),
+            )
+        except GuestMealError as exc:
+            return _guest_meal_error_response(exc)
+        return Response(payload)

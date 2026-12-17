@@ -35,6 +35,16 @@ Query params:
 
 Response: paginated `results` of admin order payloads (customer name/phone, package, slot, windows, address/zone, prices, statuses, conversion flags).
 
+Address metadata (do **not** remap `order_status` from these):
+
+| Field | Meaning |
+|-------|---------|
+| `address_added` | Boolean — address present vs not |
+| `address_assigned_at` | When address was assigned (null if not added) |
+| `cancelled_at` / `cancellation_reason` | Customer/admin cancel metadata |
+
+Missing address is **not** a pending fulfillment status; kitchen prep still includes confirmed Test Meals without address.
+
 Customers calling this endpoint receive `401`/`403`.
 
 ## Detail

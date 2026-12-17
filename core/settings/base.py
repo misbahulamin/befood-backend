@@ -54,6 +54,7 @@ INSTALLED_APPS = [
     'referrals',
     'app_config',
     'support',
+    'analytics',
 ]
 
 MIDDLEWARE = [
@@ -443,3 +444,31 @@ CHANNEL_LAYERS = {
 }
 SUPPORT_PRESENCE_TTL_SECONDS = config('SUPPORT_PRESENCE_TTL_SECONDS', default=60, cast=int)
 SUPPORT_MESSAGE_MAX_LENGTH = config('SUPPORT_MESSAGE_MAX_LENGTH', default=5000, cast=int)
+
+# Product analytics (first-party user activity tracking)
+ANALYTICS_SESSION_TIMEOUT_MINUTES = config(
+    'ANALYTICS_SESSION_TIMEOUT_MINUTES',
+    default=30,
+    cast=int,
+)
+ANALYTICS_EVENT_FUTURE_SKEW_SECONDS = config(
+    'ANALYTICS_EVENT_FUTURE_SKEW_SECONDS',
+    default=300,
+    cast=int,
+)
+ANALYTICS_BATCH_MAX_EVENTS = config('ANALYTICS_BATCH_MAX_EVENTS', default=50, cast=int)
+ANALYTICS_RAW_EVENT_RETENTION_DAYS = config(
+    'ANALYTICS_RAW_EVENT_RETENTION_DAYS',
+    default=180,
+    cast=int,
+)
+ANALYTICS_INSTALLATION_INACTIVE_DAYS = config(
+    'ANALYTICS_INSTALLATION_INACTIVE_DAYS',
+    default=30,
+    cast=int,
+)
+ANALYTICS_REJECT_SENSITIVE_PROPERTIES = config(
+    'ANALYTICS_REJECT_SENSITIVE_PROPERTIES',
+    default=True,
+    cast=bool,
+)

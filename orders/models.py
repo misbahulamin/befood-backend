@@ -749,6 +749,14 @@ class OrderWalletSettings(models.Model):
         validators=[MinValueValidator(1)],
         help_text='Maximum accepted Test Meal orders per customer lifetime.',
     )
+    test_meal_default_package = models.ForeignKey(
+        'meals.MealCategory',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='test_meal_default_settings',
+        help_text='Default Test Meal package preselected in the customer app when active.',
+    )
     max_meal_block_days = models.PositiveIntegerField(
         default=45,
         validators=[MinValueValidator(1)],
@@ -851,6 +859,15 @@ class GuestMealOrder(PublicIdMixin, models.Model):
         blank=True,
         related_name='guest_meal_orders',
     )
+    refund_wallet_transaction = models.ForeignKey(
+        'wallet.WalletTransaction',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='refunded_guest_meal_orders',
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.TextField(blank=True, default='')
     idempotency_key = models.CharField(max_length=64, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -950,6 +967,7 @@ class TestMealOrder(PublicIdMixin, models.Model):
     address_longitude_snapshot = models.DecimalField(
         max_digits=9, decimal_places=6, null=True, blank=True
     )
+    address_assigned_at = models.DateTimeField(null=True, blank=True)
     delivery_window_start = models.TimeField()
     delivery_window_end = models.TimeField()
     order_status = models.CharField(

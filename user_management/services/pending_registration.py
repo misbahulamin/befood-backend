@@ -122,6 +122,11 @@ def upsert_pending_registration(validated_data) -> PendingCustomerRegistration:
     referral_client_type = (validated_data.get('referral_client_type') or '').strip().lower()
     referrer_snapshot_id = None
     referral_intent_created_at = None
+    existing = (
+        PendingCustomerRegistration.objects.filter(email__iexact=email)
+        .order_by('-created_at')
+        .first()
+    )
     if referral_code:
         from referrals.services.eligibility import get_profile_by_code
 
@@ -131,16 +136,20 @@ def upsert_pending_registration(validated_data) -> PendingCustomerRegistration:
         referral_intent_created_at = timezone.now()
     else:
         # Preserve prior intent when a later register omit the code.
-        existing = (
-            PendingCustomerRegistration.objects.filter(email__iexact=email)
-            .order_by('-created_at')
-            .first()
-        )
         if existing is not None and (existing.referral_code or '').strip():
             referral_code = (existing.referral_code or '').strip().upper()
             referral_client_type = (existing.referral_client_type or '').strip().lower()
             referrer_snapshot_id = existing.referrer_snapshot_id
             referral_intent_created_at = existing.referral_intent_created_at
+
+    from analytics.services.attribution import extract_attribution_fields, merge_pending_attribution
+
+    attribution = extract_attribution_fields(validated_data, request=None)
+    # Body/validated_data already resolved registration_source in the serializer when request
+    # context was available; re-apply merge so earliest source wins on re-register.
+    if validated_data.get('registration_source'):
+        attribution['registration_source'] = validated_data['registration_source']
+    attribution = merge_pending_attribution(existing, attribution)
 
     defaults = {
         'password_hash': password_hash,
@@ -154,6 +163,17 @@ def upsert_pending_registration(validated_data) -> PendingCustomerRegistration:
         'referrer_snapshot_id': referrer_snapshot_id,
         'referral_client_type': referral_client_type,
         'referral_intent_created_at': referral_intent_created_at,
+        'registration_source': attribution['registration_source'],
+        'utm_source': attribution.get('utm_source') or '',
+        'utm_medium': attribution.get('utm_medium') or '',
+        'utm_campaign': attribution.get('utm_campaign') or '',
+        'utm_term': attribution.get('utm_term') or '',
+        'utm_content': attribution.get('utm_content') or '',
+        'referral_source': attribution.get('referral_source') or '',
+        'first_device_os': attribution.get('first_device_os') or '',
+        'first_app_version': attribution.get('first_app_version') or '',
+        'first_browser': attribution.get('first_browser') or '',
+        'first_installation_id': attribution.get('first_installation_id'),
     }
     pending, _created = PendingCustomerRegistration.objects.update_or_create(
         email=email,
@@ -376,6 +396,13 @@ def finalize_pending_registration(pending: PendingCustomerRegistration) -> User:
     )
     group, _ = Group.objects.get_or_create(name='CUSTOMER')
     user.groups.add(group)
+
+    from analytics.services.attribution import freeze_attribution_for_customer
+    from analytics.services.emit import emit_registration_completed
+
+    freeze_attribution_for_customer(profile, pending=pending)
+    registration_source = getattr(pending, 'registration_source', '') or 'unknown'
+    emit_registration_completed(user=user, platform=registration_source)
 
     referral_code = (pending.referral_code or '').strip()
     referral_client_type = (pending.referral_client_type or '').strip() or 'web'

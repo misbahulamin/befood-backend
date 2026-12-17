@@ -1,6 +1,11 @@
 from django.contrib import admin
 
-from delivery_zones.models import DeliveryLocation, DeliverySubLocation, DeliveryZone
+from delivery_zones.models import (
+    DeliveryLocation,
+    DeliverySubLocation,
+    DeliveryZone,
+    UnassignedDeliveryDigestRun,
+)
 
 
 @admin.register(DeliveryZone)
@@ -57,3 +62,30 @@ class DeliverySubLocationAdmin(admin.ModelAdmin):
     )
     raw_id_fields = ('location',)
     ordering = ('location__zone__priority', 'location__priority', 'priority', 'name')
+
+
+@admin.register(UnassignedDeliveryDigestRun)
+class UnassignedDeliveryDigestRunAdmin(admin.ModelAdmin):
+    list_display = (
+        'service_date',
+        'meal_period',
+        'status',
+        'candidate_count',
+        'email_sent',
+        'started_at',
+        'finished_at',
+    )
+    list_filter = ('status', 'meal_period')
+    search_fields = ('error_text',)
+    ordering = ('-service_date', 'meal_period')
+    readonly_fields = (
+        'service_date',
+        'meal_period',
+        'status',
+        'candidate_count',
+        'email_sent',
+        'error_text',
+        'started_at',
+        'finished_at',
+        'updated_at',
+    )

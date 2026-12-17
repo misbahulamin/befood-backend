@@ -51,6 +51,12 @@ urlpatterns = [
     ),
     path('api/v1/search/', include('search.api.urls')),
     path('api/v1/web/search/', include('search.api.web_urls')),
+    path('api/v1/analytics/', include('analytics.api.urls')),
+    path('api/v1/web/analytics/', include('analytics.api.web_urls')),
+    path(
+        'api/v1/web/customers/',
+        include('analytics.api.customer_web_urls'),
+    ),
     path('api/v1/web/notifications/', include('notifications.api.web_urls')),
     path('notifications/', include('notifications.api.urls')),
     path('api/v1/support/', include('support.api.urls')),

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, time, timezone as dt_timezone
 from decimal import Decimal
 from typing import Any
 
@@ -20,7 +21,11 @@ from orders.models import (
     TestMealPaymentEvent,
 )
 from orders.services.delivery_address import snapshot_fields_from_place
-from orders.services.meal_off import is_past_meal_cutoff
+from orders.services.meal_off import meal_off_deadline
+from orders.services.meal_order_window import (
+    build_order_window_eligibility,
+    is_order_window_closed,
+)
 from orders.services.order_wallet_settings import get_order_wallet_settings
 from orders.services.subscription_service import business_today, get_active_subscription
 from service_area.services.verification import ServiceAreaError, assert_serviceable
@@ -47,8 +52,14 @@ ACTIVE_SUBSCRIBER_EN = (
     'You already have an active subscription. Test Meals are for non-subscribers.'
 )
 
-# Accepted rows consume lifetime quota (including later cancel/deliver/fail).
-QUOTA_STATUSES = tuple(TestMealOrder.OrderStatus.values)
+# Non-cancelled orders consume lifetime quota (failed still counts; cancelled does not).
+QUOTA_STATUSES = (
+    TestMealOrder.OrderStatus.CONFIRMED,
+    TestMealOrder.OrderStatus.PREPARING,
+    TestMealOrder.OrderStatus.OUT_FOR_DELIVERY,
+    TestMealOrder.OrderStatus.DELIVERED,
+    TestMealOrder.OrderStatus.FAILED,
+)
 COOKING_STATUSES = (
     TestMealOrder.OrderStatus.CONFIRMED,
     TestMealOrder.OrderStatus.PREPARING,
@@ -118,6 +129,44 @@ def _quantize(amount: Decimal) -> Decimal:
     return Decimal(amount).quantize(MONEY)
 
 
+def _iso(value) -> str | None:
+    if value is None:
+        return None
+    if timezone.is_aware(value):
+        value = value.astimezone(dt_timezone.utc)
+    return value.isoformat().replace('+00:00', 'Z')
+
+
+def has_test_meal_address(order: TestMealOrder) -> bool:
+    """True when the order has an owned address FK or a non-empty address snapshot."""
+    return bool(order.address_id) or bool((order.address_full_snapshot or '').strip())
+
+
+def _emit_test_meal_event(event_fn_name: str, *, customer, order: TestMealOrder) -> None:
+    try:
+        from analytics.services import emit as analytics_emit
+
+        emitter = getattr(analytics_emit, event_fn_name, None)
+        if emitter is None:
+            return
+        user = getattr(customer, 'user', None)
+        if user is None:
+            return
+        props: dict[str, Any] = {
+            'order_public_id': str(order.public_id),
+            'meal_date': order.service_date.isoformat(),
+        }
+        if order.package_id:
+            props['package_public_id'] = str(order.package.public_id)
+        emitter(user=user, **props)
+    except Exception:
+        logging.getLogger(__name__).exception(
+            'Test Meal analytics emit failed event=%s order_id=%s',
+            event_fn_name,
+            order.pk,
+        )
+
+
 def parse_test_meal_period(raw: str) -> str:
     if raw not in TestMealOrder.MealPeriod.values:
         raise TestMealValidationError(
@@ -142,7 +191,80 @@ def lifetime_quota_limit() -> int:
     return int(get_order_wallet_settings().test_meal_lifetime_quota)
 
 
-def eligibility_for_customer(customer: CustomerProfile) -> dict[str, Any]:
+def _active_test_meal_statuses() -> tuple[str, ...]:
+    return (
+        TestMealOrder.OrderStatus.CONFIRMED,
+        TestMealOrder.OrderStatus.PREPARING,
+        TestMealOrder.OrderStatus.OUT_FOR_DELIVERY,
+    )
+
+
+def incomplete_address_orders_for_customer(customer: CustomerProfile):
+    return (
+        TestMealOrder.objects.filter(
+            customer=customer,
+            order_status__in=_active_test_meal_statuses(),
+            address__isnull=True,
+        )
+        .order_by('created_at', 'id')
+    )
+
+
+def navigation_hints_for_customer(
+    customer: CustomerProfile,
+    *,
+    eligible: bool,
+    reason: str | None,
+    remaining: int,
+) -> dict[str, Any]:
+    """Smart Home CTA hints driven by backend state."""
+    incomplete = incomplete_address_orders_for_customer(customer).first()
+    if incomplete is not None:
+        return {
+            'navigation_action': 'address_completion',
+            'active_order_public_id': str(incomplete.public_id),
+            'address_completion_required': True,
+            'incomplete_address_order_public_id': str(incomplete.public_id),
+        }
+
+    active = (
+        TestMealOrder.objects.filter(
+            customer=customer,
+            order_status__in=_active_test_meal_statuses(),
+        )
+        .order_by('-created_at', '-id')
+        .first()
+    )
+    if active is not None:
+        return {
+            'navigation_action': 'history',
+            'active_order_public_id': str(active.public_id),
+            'address_completion_required': False,
+            'incomplete_address_order_public_id': None,
+        }
+
+    if reason == 'QUOTA_EXHAUSTED' or remaining <= 0:
+        return {
+            'navigation_action': 'history_quota_exhausted',
+            'active_order_public_id': None,
+            'address_completion_required': False,
+            'incomplete_address_order_public_id': None,
+        }
+
+    return {
+        'navigation_action': 'order' if eligible else 'history',
+        'active_order_public_id': None,
+        'address_completion_required': False,
+        'incomplete_address_order_public_id': None,
+    }
+
+
+def eligibility_for_customer(
+    customer: CustomerProfile,
+    *,
+    package_public_id=None,
+    service_date: date | None = None,
+) -> dict[str, Any]:
     limit = lifetime_quota_limit()
     used = lifetime_quota_used(customer)
     remaining = max(limit - used, 0)
@@ -164,6 +286,24 @@ def eligibility_for_customer(customer: CustomerProfile) -> dict[str, Any]:
         message_bn = QUOTA_EXHAUSTED_BN
         message_en = QUOTA_EXHAUSTED_EN
 
+    meal_id = None
+    if package_public_id is not None:
+        try:
+            meal_id = resolve_package(package_public_id).pk
+        except TestMealValidationError:
+            meal_id = None
+
+    order_window = build_order_window_eligibility(
+        meal_id=meal_id,
+        service_date=service_date,
+    )
+    nav = navigation_hints_for_customer(
+        customer,
+        eligible=eligible,
+        reason=reason,
+        remaining=remaining,
+    )
+
     return {
         'eligible': eligible,
         'is_active_subscriber': active_sub,
@@ -184,6 +324,8 @@ def eligibility_for_customer(customer: CustomerProfile) -> dict[str, Any]:
                 'end': DELIVERY_WINDOWS[TestMealOrder.MealPeriod.DINNER][1].strftime('%H:%M'),
             },
         },
+        'order_window': order_window.to_dict(),
+        **nav,
     }
 
 
@@ -208,6 +350,28 @@ def list_test_meal_packages() -> list[MealCategory]:
             'meal_name', 'id'
         )
     )
+
+
+def get_test_meal_default_package_id() -> int | None:
+    return get_order_wallet_settings().test_meal_default_package_id
+
+
+def serialize_test_meal_package(
+    package: MealCategory,
+    *,
+    default_package_id: int | None = None,
+) -> dict[str, Any]:
+    is_default = bool(
+        package.is_active
+        and default_package_id is not None
+        and package.pk == default_package_id
+    )
+    return {
+        'public_id': str(package.public_id),
+        'name': package.meal_name,
+        'meal_name': package.meal_name,
+        'is_default_for_test_meal': is_default,
+    }
 
 
 def resolve_package(package_public_id) -> MealCategory:
@@ -256,7 +420,7 @@ def validate_service_slot(*, service_date: date, meal_period: str) -> None:
             'service_date cannot be in the past.',
             code='INVALID_DATE',
         )
-    if is_past_meal_cutoff(service_date=service_date, meal_period=meal_period):
+    if is_order_window_closed(service_date=service_date, meal_period=meal_period):
         raise TestMealValidationError(
             'Ordering cutoff for this meal period has passed.',
             code='CUTOFF_PASSED',
@@ -347,7 +511,7 @@ def _idempotency_payload_matches(
     service_date: date,
     meal_period: str,
     package_id: int,
-    address_id: int,
+    address_id: int | None,
     special_instructions: str,
 ) -> bool:
     return (
@@ -374,6 +538,30 @@ def serialize_test_meal_order(
     *,
     idempotent_replay: bool = False,
 ) -> dict[str, Any]:
+    address_complete = has_test_meal_address(order)
+    try:
+        cancellation_deadline_at = meal_off_deadline(
+            order.service_date,
+            order.meal_period,
+        ).isoformat()
+    except ValueError:
+        cancellation_deadline_at = None
+    window_open = False
+    try:
+        window_open = not is_order_window_closed(
+            order.service_date,
+            order.meal_period,
+        )
+    except Exception:
+        window_open = False
+    can_cancel = (
+        order.order_status
+        in (
+            TestMealOrder.OrderStatus.CONFIRMED,
+            TestMealOrder.OrderStatus.PREPARING,
+        )
+        and window_open
+    )
     payload = {
         'public_id': str(order.public_id),
         'service_date': order.service_date.isoformat(),
@@ -399,15 +587,16 @@ def serialize_test_meal_order(
             'area': order.address_area_snapshot,
             'city': order.address_city_snapshot,
         },
-        'created_at': order.created_at.isoformat().replace('+00:00', 'Z')
-        if order.created_at
-        else None,
-        'delivered_at': order.delivered_at.isoformat().replace('+00:00', 'Z')
-        if order.delivered_at
-        else None,
-        'cancelled_at': order.cancelled_at.isoformat().replace('+00:00', 'Z')
-        if order.cancelled_at
-        else None,
+        'address_assigned_at': _iso(order.address_assigned_at),
+        'address_completion_required': bool(
+            order.order_status in _active_test_meal_statuses()
+            and not address_complete
+        ),
+        'can_cancel': can_cancel,
+        'cancellation_deadline_at': cancellation_deadline_at,
+        'created_at': _iso(order.created_at),
+        'delivered_at': _iso(order.delivered_at),
+        'cancelled_at': _iso(order.cancelled_at),
     }
     if idempotent_replay:
         payload['idempotent_replay'] = True
@@ -425,7 +614,10 @@ def _resolve_customer_zone_location(customer: CustomerProfile):
     return getattr(location, 'zone', None), location, None
 
 
-def _create_fulfillment_stop(order: TestMealOrder, place: CustomerDeliveryPlace) -> OrderDelivery:
+def _create_fulfillment_stop(
+    order: TestMealOrder,
+    place: CustomerDeliveryPlace | None,
+) -> OrderDelivery:
     delivery = OrderDelivery(
         order=None,
         subscription=None,
@@ -454,7 +646,7 @@ def create_test_meal_order(
     service_date: date,
     meal_period: str,
     package_public_id,
-    address_public_id,
+    address_public_id=None,
     special_instructions: str = '',
     source_channel: str = '',
     idempotency_key: str | None = None,
@@ -465,7 +657,10 @@ def create_test_meal_order(
     key = (idempotency_key or '').strip() or None
 
     package = resolve_package(package_public_id)
-    place = _resolve_owned_address(customer, address_public_id)
+    place = None
+    if address_public_id not in (None, ''):
+        place = _resolve_owned_address(customer, address_public_id)
+    address_id = place.pk if place is not None else None
 
     existing = _find_idempotent_order(customer, key)
     if existing is not None:
@@ -474,7 +669,7 @@ def create_test_meal_order(
             service_date=service_date,
             meal_period=meal_period,
             package_id=package.pk,
-            address_id=place.pk,
+            address_id=address_id,
             special_instructions=special_instructions,
         ):
             raise TestMealValidationError(
@@ -500,6 +695,7 @@ def create_test_meal_order(
     )
     window_start, window_end = delivery_window_for(meal_period)
     place_snap = snapshot_fields_from_place(place)
+    assigned_at = timezone.now() if place is not None else None
 
     try:
         order = TestMealOrder.objects.create(
@@ -523,6 +719,7 @@ def create_test_meal_order(
             address_flat_number_snapshot=place_snap['delivery_flat_number_snapshot'],
             address_latitude_snapshot=place_snap['delivery_latitude_snapshot'],
             address_longitude_snapshot=place_snap['delivery_longitude_snapshot'],
+            address_assigned_at=assigned_at,
             delivery_window_start=window_start,
             delivery_window_end=window_end,
             order_status=TestMealOrder.OrderStatus.CONFIRMED,
@@ -538,7 +735,134 @@ def create_test_meal_order(
         raise
 
     _create_fulfillment_stop(order, place)
+    _emit_test_meal_event('emit_test_meal_order_confirmed', customer=customer, order=order)
+    if place is None:
+        _emit_test_meal_event('emit_test_meal_address_pending', customer=customer, order=order)
+    else:
+        _emit_test_meal_event('emit_test_meal_address_completed', customer=customer, order=order)
     return order, serialize_test_meal_order(order, idempotent_replay=False)
+
+
+@transaction.atomic
+def assign_test_meal_address(
+    customer: CustomerProfile,
+    order_public_id,
+    address_public_id,
+) -> TestMealOrder:
+    order = (
+        TestMealOrder.objects.select_for_update()
+        .select_related('package', 'address')
+        .filter(customer=customer, public_id=order_public_id)
+        .first()
+    )
+    if order is None:
+        raise TestMealValidationError(
+            'Test Meal order not found.',
+            code='ORDER_NOT_FOUND',
+        )
+    place = _resolve_owned_address(customer, address_public_id)
+    if order.address_id is not None and order.address_id != place.pk:
+        raise TestMealValidationError(
+            'A different delivery address is already assigned to this order.',
+            code='ADDRESS_ALREADY_ASSIGNED',
+        )
+    place_snap = snapshot_fields_from_place(place)
+    already_assigned = order.address_id == place.pk
+    now = timezone.now()
+    if not already_assigned:
+        order.address = place
+        order.address_label_snapshot = place_snap['delivery_label_snapshot']
+        order.address_full_snapshot = place_snap['delivery_full_address_snapshot']
+        order.address_area_snapshot = place_snap['delivery_area_snapshot']
+        order.address_city_snapshot = place_snap['delivery_city_snapshot']
+        order.address_building_name_snapshot = place_snap['delivery_building_name_snapshot']
+        order.address_floor_snapshot = place_snap['delivery_floor_snapshot']
+        order.address_flat_number_snapshot = place_snap['delivery_flat_number_snapshot']
+        order.address_latitude_snapshot = place_snap['delivery_latitude_snapshot']
+        order.address_longitude_snapshot = place_snap['delivery_longitude_snapshot']
+        order.address_assigned_at = now
+        order.save(
+            update_fields=[
+                'address',
+                'address_label_snapshot',
+                'address_full_snapshot',
+                'address_area_snapshot',
+                'address_city_snapshot',
+                'address_building_name_snapshot',
+                'address_floor_snapshot',
+                'address_flat_number_snapshot',
+                'address_latitude_snapshot',
+                'address_longitude_snapshot',
+                'address_assigned_at',
+                'updated_at',
+            ]
+        )
+    elif order.address_assigned_at is None:
+        order.address_assigned_at = now
+        order.save(update_fields=['address_assigned_at', 'updated_at'])
+
+    delivery_update_fields = []
+    for delivery in OrderDelivery.objects.filter(test_meal_order=order):
+        for key, value in place_snap.items():
+            if getattr(delivery, key) != value:
+                setattr(delivery, key, value)
+                delivery_update_fields.append(key)
+        if delivery_update_fields:
+            delivery.save(
+                update_fields=list(dict.fromkeys(delivery_update_fields)) + ['updated_at']
+            )
+        delivery_update_fields = []
+
+    if not already_assigned:
+        _emit_test_meal_event(
+            'emit_test_meal_address_completed',
+            customer=customer,
+            order=order,
+        )
+    return order
+
+
+@transaction.atomic
+def cancel_customer_test_meal_order(
+    customer: CustomerProfile,
+    order_public_id,
+) -> tuple[TestMealOrder, dict[str, Any]]:
+    order = (
+        TestMealOrder.objects.select_for_update()
+        .select_related('package', 'address')
+        .filter(customer=customer, public_id=order_public_id)
+        .first()
+    )
+    if order is None:
+        raise TestMealValidationError(
+            'Test Meal order not found.',
+            code='ORDER_NOT_FOUND',
+        )
+    if order.order_status not in (
+        TestMealOrder.OrderStatus.CONFIRMED,
+        TestMealOrder.OrderStatus.PREPARING,
+    ):
+        raise TestMealValidationError(
+            f'Test Meal order cannot be cancelled in status {order.order_status}.',
+            code='ORDER_NOT_CANCELLABLE',
+        )
+    if is_order_window_closed(order.service_date, order.meal_period):
+        raise TestMealValidationError(
+            'Cancellation deadline for this meal has passed.',
+            code='CUTOFF_PASSED',
+        )
+    order = transition_test_meal_order_status(
+        order,
+        to_status=TestMealOrder.OrderStatus.CANCELLED,
+        reason='Customer cancelled',
+        skip_source=OrderDelivery.SkipSource.CUSTOMER,
+    )
+    _emit_test_meal_event(
+        'emit_test_meal_order_cancelled',
+        customer=customer,
+        order=order,
+    )
+    return order, serialize_test_meal_order(order)
 
 
 def transition_test_meal_order_status(
@@ -546,6 +870,7 @@ def transition_test_meal_order_status(
     *,
     to_status: str,
     reason: str = '',
+    skip_source: str = OrderDelivery.SkipSource.ADMIN,
 ) -> TestMealOrder:
     if to_status not in TestMealOrder.OrderStatus.values:
         raise TestMealValidationError(
@@ -572,7 +897,7 @@ def transition_test_meal_order_status(
             status=OrderDelivery.DeliveryStatus.SCHEDULED,
         ).update(
             status=OrderDelivery.DeliveryStatus.SKIPPED,
-            skip_source=OrderDelivery.SkipSource.ADMIN,
+            skip_source=skip_source,
             updated_at=timezone.now(),
         )
     order.save(update_fields=update_fields)
@@ -730,6 +1055,8 @@ def serialize_admin_test_meal_order(order: TestMealOrder) -> dict[str, Any]:
             'area': order.address_area_snapshot,
             'city': order.address_city_snapshot,
         },
+        'address_added': has_test_meal_address(order),
+        'address_assigned_at': _iso(order.address_assigned_at),
         'zone': zone,
         'meal_price': str(order.meal_price),
         'box_charge': str(order.box_charge),
@@ -741,18 +1068,14 @@ def serialize_admin_test_meal_order(order: TestMealOrder) -> dict[str, Any]:
         'amount_collected': str(order.amount_collected)
         if order.amount_collected is not None
         else None,
-        'paid_at': order.paid_at.isoformat().replace('+00:00', 'Z') if order.paid_at else None,
+        'paid_at': _iso(order.paid_at),
         'payment_notes': order.payment_notes or '',
         'special_instructions': order.special_instructions or '',
-        'created_at': order.created_at.isoformat().replace('+00:00', 'Z')
-        if order.created_at
-        else None,
-        'delivered_at': order.delivered_at.isoformat().replace('+00:00', 'Z')
-        if order.delivered_at
-        else None,
-        'cancelled_at': order.cancelled_at.isoformat().replace('+00:00', 'Z')
-        if order.cancelled_at
-        else None,
+        'confirmed_at': _iso(order.created_at),
+        'created_at': _iso(order.created_at),
+        'delivered_at': _iso(order.delivered_at),
+        'cancelled_at': _iso(order.cancelled_at),
+        'cancellation_reason': order.cancellation_reason or '',
         **flags,
     }
 

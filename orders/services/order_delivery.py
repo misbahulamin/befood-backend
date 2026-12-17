@@ -323,6 +323,22 @@ def mark_delivery(
                 'Onahar credit_for_delivery failed for delivery_id=%s', locked.pk
             )
         try:
+            from analytics.services.emit import emit_meal_delivered
+            from orders.services.subscription_parent import delivery_customer
+
+            customer = delivery_customer(locked)
+            if customer is not None and getattr(customer, 'user_id', None):
+                emit_meal_delivered(
+                    user=customer.user,
+                    delivery_id=locked.pk,
+                )
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                'Analytics meal_delivered emit failed for delivery_id=%s', locked.pk
+            )
+        try:
             from referrals.services.commission import (
                 credit_pending_commissions_after_referrer_meal,
                 credit_referral_commission_for_delivery,

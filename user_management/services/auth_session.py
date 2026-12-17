@@ -151,6 +151,18 @@ def build_customer_auth_response(
     profile = user.customer_profile
     from user_management.services.location_preference import get_location_confirmation_summary
 
+    try:
+        from analytics.services.emit import emit_login_success
+
+        emit_platform = (platform or '').strip().lower() or 'unknown'
+        if emit_platform in ('android', 'ios', 'mobile'):
+            emit_platform = 'mobile_app'
+        elif emit_platform == 'web':
+            emit_platform = 'web_app'
+        emit_login_success(user=user, platform=emit_platform)
+    except Exception:
+        pass
+
     return {
         'token': session.key,
         'user': {

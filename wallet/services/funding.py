@@ -547,6 +547,15 @@ def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
         # Recharge must succeed even if billing retry scheduling fails.
         pass
     _schedule_customer_recharge_approved_notification(locked_txn.pk)
+    try:
+        from analytics.services.emit import emit_wallet_recharge_success
+
+        emit_wallet_recharge_success(
+            user=wallet.customer.user,
+            transaction_id=locked_txn.pk,
+        )
+    except Exception:
+        pass
     return locked_txn
 
 
@@ -580,6 +589,15 @@ def reject_recharge(
             'updated_at',
         ]
     )
+    try:
+        from analytics.services.emit import emit_wallet_recharge_failed
+
+        emit_wallet_recharge_failed(
+            user=locked_txn.wallet.customer.user,
+            transaction_id=locked_txn.pk,
+        )
+    except Exception:
+        pass
     return locked_txn
 
 

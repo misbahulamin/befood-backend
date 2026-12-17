@@ -46,7 +46,8 @@ class CustomerDeliveryPlaceSerializer(serializers.ModelSerializer):
 
 class CustomerDeliveryPlaceWriteSerializer(serializers.Serializer):
     label = serializers.CharField(max_length=100)
-    full_address = serializers.CharField(required=False, allow_blank=True, default='')
+    # Required for create; partial updates keep it optional via `partial=True`.
+    full_address = serializers.CharField(required=True, allow_blank=False)
     city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='Dhaka')
     area = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     building_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')

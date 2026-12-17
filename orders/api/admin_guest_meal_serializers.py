@@ -23,7 +23,14 @@ class AdminGuestMealOrderSerializer(serializers.Serializer):
     total_amount = serializers.CharField()
     status = serializers.ChoiceField(choices=GuestMealOrder.Status.choices)
     wallet_transaction_public_id = serializers.UUIDField(allow_null=True)
-    created_at = serializers.DateTimeField()
+    cancelled_at = serializers.CharField(allow_null=True, required=False)
+    cancellation_reason = serializers.CharField(allow_blank=True, required=False)
+    refund_wallet_transaction_public_id = serializers.CharField(
+        allow_null=True, required=False
+    )
+    refund_amount = serializers.CharField(allow_null=True, required=False)
+    refund_status = serializers.CharField(allow_null=True, required=False)
+    created_at = serializers.CharField()
 
 
 class AdminGuestMealSummarySerializer(serializers.Serializer):
