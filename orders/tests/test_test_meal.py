@@ -34,6 +34,7 @@ from orders.services.test_meal import (
     TestMealValidationError,
     _resolve_owned_address,
     assign_test_meal_address,
+    cancel_admin_test_meal_order,
     create_test_meal_order,
     eligibility_for_customer,
     lifetime_quota_used,
@@ -676,6 +677,105 @@ class TestMealOrderTests(APITestCase):
         self.assertEqual(delivery.skip_source, OrderDelivery.SkipSource.CUSTOMER)
         # Sole cancelled order must not consume lifetime quota.
         self.assertEqual(lifetime_quota_used(self.customer), 0)
+
+    def test_admin_cancel_success_reason_and_errors(self):
+        order, _ = self._create_via_service(key='admin-cancel-ok')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.admin_token.key}')
+        resp = self.client.post(
+            f'/api/v1/web/orders/test-meals/orders/{order.public_id}/cancel/',
+            {'reason': '  Ops void  '},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['order_status'], 'cancelled')
+        self.assertEqual(resp.data['cancellation_reason'], 'Ops void')
+        self.assertIn('customer', resp.data)
+        self.assertIsNotNone(resp.data['cancelled_at'])
+
+        order.refresh_from_db()
+        self.assertEqual(order.order_status, TestMealOrder.OrderStatus.CANCELLED)
+        delivery = OrderDelivery.objects.get(test_meal_order=order)
+        self.assertEqual(delivery.status, OrderDelivery.DeliveryStatus.SKIPPED)
+        self.assertEqual(delivery.skip_source, OrderDelivery.SkipSource.ADMIN)
+        self.assertEqual(lifetime_quota_used(self.customer), 0)
+
+        empty_body_order, _ = self._create_via_service(
+            key='admin-cancel-empty',
+            meal_period='dinner',
+        )
+        empty = self.client.post(
+            f'/api/v1/web/orders/test-meals/orders/{empty_body_order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(empty.status_code, status.HTTP_200_OK)
+        empty_body_order.refresh_from_db()
+        self.assertEqual(empty_body_order.cancellation_reason, 'Cancelled by admin')
+
+        again = self.client.post(
+            f'/api/v1/web/orders/test-meals/orders/{order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(again.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(again.data['error_code'], 'ORDER_NOT_CANCELLABLE')
+
+        delivered, _ = self._create_via_service(
+            key='admin-cancel-delivered',
+            service_date=self.today + timedelta(days=1),
+        )
+        transition_test_meal_order_status(
+            delivered,
+            to_status=TestMealOrder.OrderStatus.DELIVERED,
+        )
+        not_cancellable = self.client.post(
+            f'/api/v1/web/orders/test-meals/orders/{delivered.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertEqual(
+            not_cancellable.status_code,
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+        self.assertEqual(not_cancellable.data['error_code'], 'ORDER_NOT_CANCELLABLE')
+
+        cutoff_order, _ = self._create_via_service(
+            key='admin-cancel-cutoff',
+            meal_period='lunch',
+            service_date=self.today + timedelta(days=1),
+        )
+        with patch(
+            'orders.services.test_meal.is_order_window_closed',
+            return_value=True,
+        ):
+            cutoff = self.client.post(
+                f'/api/v1/web/orders/test-meals/orders/{cutoff_order.public_id}/cancel/',
+                {},
+                format='json',
+            )
+        self.assertEqual(cutoff.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertEqual(cutoff.data['error_code'], 'CUTOFF_PASSED')
+        cutoff_order.refresh_from_db()
+        self.assertEqual(
+            cutoff_order.order_status,
+            TestMealOrder.OrderStatus.CONFIRMED,
+        )
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
+        denied = self.client.post(
+            f'/api/v1/web/orders/test-meals/orders/{cutoff_order.public_id}/cancel/',
+            {},
+            format='json',
+        )
+        self.assertIn(
+            denied.status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+
+        # Service-level helper still resolves unknown ids.
+        with self.assertRaises(TestMealValidationError) as ctx:
+            cancel_admin_test_meal_order('00000000-0000-0000-0000-000000000001')
+        self.assertEqual(ctx.exception.code, 'ORDER_NOT_FOUND')
 
     def test_one_confirmed_and_one_cancelled_leaves_remaining_quota(self):
         confirmed, _ = self._create_via_service(key='mixed-confirmed')

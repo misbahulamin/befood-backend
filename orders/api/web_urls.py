@@ -2,8 +2,10 @@ from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 
 from .admin_guest_meal_views import AdminGuestMealDetailView, AdminGuestMealListView
+from .admin_meal_orders_daily_summary_views import MealOrdersDailySummaryView
 from .admin_test_meal_views import (
     AdminTestMealAnalyticsView,
+    AdminTestMealCancelView,
     AdminTestMealDetailView,
     AdminTestMealListView,
     AdminTestMealRecordPaymentView,
@@ -46,6 +48,11 @@ urlpatterns = [
         name='kitchen-today-exclusion-details',
     ),
     path('meal-history/', MealDemandHistoryView.as_view(), name='meal-history'),
+    path(
+        'meal-orders-daily-summary/',
+        MealOrdersDailySummaryView.as_view(),
+        name='meal-orders-daily-summary',
+    ),
     path('guest-meals/', AdminGuestMealListView.as_view(), name='admin-guest-meals-list'),
     path(
         'guest-meals/<uuid:public_id>/',
@@ -61,6 +68,11 @@ urlpatterns = [
         'test-meals/orders/<uuid:public_id>/record-payment/',
         AdminTestMealRecordPaymentView.as_view(),
         name='admin-test-meals-record-payment',
+    ),
+    path(
+        'test-meals/orders/<uuid:public_id>/cancel/',
+        AdminTestMealCancelView.as_view(),
+        name='admin-test-meals-cancel',
     ),
     path(
         'test-meals/orders/<uuid:public_id>/',

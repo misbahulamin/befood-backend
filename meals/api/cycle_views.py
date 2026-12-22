@@ -27,6 +27,7 @@ from .cycle_serializers import (
     MealCyclePlanLineBulkSerializer,
     MealCyclePlanLineSerializer,
     MealCyclePlanSerializer,
+    MealCyclePlanSummarySerializer,
     MealCycleSerializer,
 )
 
@@ -137,12 +138,13 @@ class MealCyclePlanViewSet(viewsets.ModelViewSet):
         description=(
             'Returns package costing totals. Draft plans use live ingredient and '
             'operational costs; finalized plans use snapshots. Includes '
-            '`published_meal_total_price` (last published `MealCategory.total_price`), '
-            '`published_price_status` (`in_sync` | `stale`), `published_price_delta` when '
-            'stale, `realized_profit_margin_percent` when stale, and '
-            '`suggested_package_price` equal to `total_cost`.'
+            '`service_days` (package duration basis for `expected_servings`, distinct from '
+            '`cycle.cycle_days`), `published_meal_total_price` (last published '
+            '`MealCategory.total_price`), `published_price_status` (`in_sync` | `stale`), '
+            '`published_price_delta` when stale, `realized_profit_margin_percent` when stale, '
+            'and `suggested_package_price` equal to `total_cost`.'
         ),
-        responses={200: OpenApiResponse(description='Plan summary with line and package totals')},
+        responses={200: MealCyclePlanSummarySerializer},
     )
     @action(detail=True, methods=['get'], url_path='summary')
     def summary(self, request, public_id=None):
@@ -161,7 +163,7 @@ class MealCyclePlanViewSet(viewsets.ModelViewSet):
             '`published_price_status` `in_sync`.'
         ),
         request=None,
-        responses={200: OpenApiResponse(description='Finalized plan summary')},
+        responses={200: MealCyclePlanSummarySerializer},
     )
     @action(detail=True, methods=['post'], url_path='finalize')
     def finalize(self, request, public_id=None):

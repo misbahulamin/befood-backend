@@ -70,7 +70,7 @@ MEAL_TYPE_VALUES = [choice.value for choice in MealCategory.MealType]
                 'Create meal',
                 value={
                     'meal_name': 'Chicken Rice Bowl',
-                    'meal_type': 'daily',
+                    'meal_type': 'monthly',
                     'meal_period': 'lunch',
                     'is_active': True,
                 },

@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 
 from orders.api.admin_test_meal_serializers import (
     AdminTestMealAnalyticsSerializer,
+    AdminTestMealCancelSerializer,
     AdminTestMealOrderSerializer,
     AdminTestMealRecordPaymentSerializer,
 )
@@ -18,6 +19,7 @@ from orders.services.test_meal import (
     TestMealValidationError,
     admin_test_meal_queryset,
     build_test_meal_analytics,
+    cancel_admin_test_meal_order,
     conversion_flags_for_order,
     correct_test_meal_payment,
     record_test_meal_payment,
@@ -253,6 +255,41 @@ class AdminTestMealRecordPaymentView(APIView):
 
         refreshed = admin_test_meal_queryset().filter(pk=order.pk).first()
         return Response(serialize_admin_test_meal_order(refreshed))
+
+
+class AdminTestMealCancelView(APIView):
+    permission_classes = [IsVerifiedAdmin]
+
+    @extend_schema(
+        tags=[ADMIN_TEST_MEAL_TAG],
+        summary='Cancel a Test Meal order (admin)',
+        description=(
+            'Cancels a CONFIRMED or PREPARING Test Meal before the meal-period Meal OFF '
+            'deadline. Linked scheduled fulfillment stops are skipped with admin source. '
+            'Does not require customer ownership of the order.'
+        ),
+        request=AdminTestMealCancelSerializer,
+        responses={
+            200: AdminTestMealOrderSerializer,
+            401: OpenApiResponse(description='Authentication required'),
+            403: OpenApiResponse(description='Verified admin required'),
+            422: OpenApiResponse(
+                description='Not found, non-cancellable status, or deadline passed'
+            ),
+        },
+    )
+    def post(self, request, public_id):
+        serializer = AdminTestMealCancelSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        try:
+            _order, payload = cancel_admin_test_meal_order(
+                public_id,
+                reason=serializer.validated_data.get('reason', ''),
+                cancelled_by=request.user,
+            )
+        except TestMealError as exc:
+            return _admin_test_meal_error_response(exc)
+        return Response(payload)
 
 
 class AdminTestMealAnalyticsView(APIView):

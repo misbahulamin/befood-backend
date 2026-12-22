@@ -822,6 +822,34 @@ def assign_test_meal_address(
     return order
 
 
+def _cancel_test_meal_order_locked(
+    order: TestMealOrder,
+    *,
+    reason: str,
+    skip_source: str,
+) -> TestMealOrder:
+    """Shared cancel gates + transition for customer and admin cancel paths."""
+    if order.order_status not in (
+        TestMealOrder.OrderStatus.CONFIRMED,
+        TestMealOrder.OrderStatus.PREPARING,
+    ):
+        raise TestMealValidationError(
+            f'Test Meal order cannot be cancelled in status {order.order_status}.',
+            code='ORDER_NOT_CANCELLABLE',
+        )
+    if is_order_window_closed(order.service_date, order.meal_period):
+        raise TestMealValidationError(
+            'Cancellation deadline for this meal has passed.',
+            code='CUTOFF_PASSED',
+        )
+    return transition_test_meal_order_status(
+        order,
+        to_status=TestMealOrder.OrderStatus.CANCELLED,
+        reason=reason,
+        skip_source=skip_source,
+    )
+
+
 @transaction.atomic
 def cancel_customer_test_meal_order(
     customer: CustomerProfile,
@@ -838,22 +866,8 @@ def cancel_customer_test_meal_order(
             'Test Meal order not found.',
             code='ORDER_NOT_FOUND',
         )
-    if order.order_status not in (
-        TestMealOrder.OrderStatus.CONFIRMED,
-        TestMealOrder.OrderStatus.PREPARING,
-    ):
-        raise TestMealValidationError(
-            f'Test Meal order cannot be cancelled in status {order.order_status}.',
-            code='ORDER_NOT_CANCELLABLE',
-        )
-    if is_order_window_closed(order.service_date, order.meal_period):
-        raise TestMealValidationError(
-            'Cancellation deadline for this meal has passed.',
-            code='CUTOFF_PASSED',
-        )
-    order = transition_test_meal_order_status(
+    order = _cancel_test_meal_order_locked(
         order,
-        to_status=TestMealOrder.OrderStatus.CANCELLED,
         reason='Customer cancelled',
         skip_source=OrderDelivery.SkipSource.CUSTOMER,
     )
@@ -863,6 +877,45 @@ def cancel_customer_test_meal_order(
         order=order,
     )
     return order, serialize_test_meal_order(order)
+
+
+@transaction.atomic
+def cancel_admin_test_meal_order(
+    order_public_id,
+    *,
+    reason: str = '',
+    cancelled_by=None,
+) -> tuple[TestMealOrder, dict[str, Any]]:
+    """
+    Cancel a Test Meal as verified admin (no customer ownership filter).
+
+    ``cancelled_by`` is accepted for call-site clarity; cancel persistence uses
+    the order's customer for analytics and ADMIN skip source for linked stops.
+    """
+    del cancelled_by  # reserved for audit callers; not stored on the order model
+    order = (
+        TestMealOrder.objects.select_for_update()
+        .select_related('package', 'address', 'customer', 'customer__user')
+        .filter(public_id=order_public_id)
+        .first()
+    )
+    if order is None:
+        raise TestMealValidationError(
+            'Test Meal order not found.',
+            code='ORDER_NOT_FOUND',
+        )
+    cancel_reason = (reason or '').strip() or 'Cancelled by admin'
+    order = _cancel_test_meal_order_locked(
+        order,
+        reason=cancel_reason,
+        skip_source=OrderDelivery.SkipSource.ADMIN,
+    )
+    _emit_test_meal_event(
+        'emit_test_meal_order_cancelled',
+        customer=order.customer,
+        order=order,
+    )
+    return order, serialize_admin_test_meal_order(order)
 
 
 def transition_test_meal_order_status(

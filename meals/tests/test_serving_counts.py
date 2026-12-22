@@ -39,6 +39,15 @@ class ServingCountHelperTests(SimpleTestCase):
         self.assertEqual(expected_servings('monthly', 'dinner', 2026, 4), 30)
         self.assertEqual(expected_servings('monthly', 'both', 2026, 1), 62)
 
+    def test_january_2027_monthly_both_is_sixty_two(self):
+        self.assertEqual(expected_servings('monthly', 'both', 2027, 1), 62)
+
+    def test_non_leap_february_2027_monthly_both_is_fifty_six(self):
+        self.assertEqual(expected_servings('monthly', 'both', 2027, 2), 56)
+
+    def test_leap_february_2028_monthly_lunch_is_twenty_nine(self):
+        self.assertEqual(expected_servings('monthly', 'lunch', 2028, 2), 29)
+
     def test_leap_february_monthly_both(self):
         self.assertEqual(expected_servings('monthly', 'both', 2028, 2), 58)
 

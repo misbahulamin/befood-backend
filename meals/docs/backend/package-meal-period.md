@@ -45,13 +45,15 @@ Examples:
 
 ## Business rules
 
-1. Create/update meal APIs **require** `meal_period`.
-2. Plan summary exposes `expected_servings` and `main_servings_expected` from the linked package + cycle year/month.
-3. Finalize requires sum of main-role `servings_count` == package `expected_servings`.
-4. `per_meal_rate` = `total_cost / expected_servings`.
-5. Public fallback `per_meal_price` = `total_price / expected_servings` for present month (when no finalized plan snapshot rate).
-6. Delivery slots: one period per service day for lunch/dinner; both periods when `both`.
-7. Existing packages migrated to `both`. Existing orders: backfill from package when possible, else daily → `lunch`, multi-day → `both`.
+1. Create meal APIs **require** explicit `meal_type` and `meal_period`. There is **no** silent server default of `daily` for `meal_type`.
+2. Subscription create guidance / OpenAPI examples use `meal_type=monthly`. Intentional `daily` packages keep `service_days=1` and expected servings of 1 or 2.
+3. Plan summary exposes `service_days`, `expected_servings`, and `main_servings_expected` from the linked package + cycle year/month. `service_days` is distinct from `cycle.cycle_days`.
+4. Finalize requires sum of main-role `servings_count` == package `expected_servings`.
+5. `per_meal_rate` = `total_cost / expected_servings`.
+6. Public fallback `per_meal_price` = `total_price / expected_servings` for present month (when no finalized plan snapshot rate).
+7. Delivery slots: one period per service day for lunch/dinner; both periods when `both`.
+8. Correcting draft package `meal_type` (e.g. `daily` → `monthly`) recalculates live expected servings without deleting plan lines. Do not bulk-rewrite published plans, subscriptions, or wallet rows.
+9. Existing packages migrated to `both`. Existing orders: backfill from package when possible, else daily → `lunch`, multi-day → `both`.
 
 ## API examples
 
@@ -74,6 +76,7 @@ Fields: `meal_name`, `meal_thumbnail`, `meal_type`, **`meal_period`**, `descript
 
 ```json
 {
+  "service_days": 30,
   "expected_servings": 30,
   "main_servings_expected": 30,
   "main_servings_total": 30,
@@ -84,17 +87,26 @@ Fields: `meal_name`, `meal_thumbnail`, `meal_type`, **`meal_period`**, `descript
   "cycle": {
     "year": 2026,
     "month": 4,
+    "cycle_days": 30,
     "total_meals": 60
   }
 }
 ```
 
-Note: cycle `total_meals` is still 60 (calendar); package expected servings is 30.
+Note: cycle `total_meals` is still 60 (calendar); package `service_days` / `expected_servings` come from package duration × period.
+
+### Draft correction (ops)
+
+1. Identify package `meal_type` on the draft-linked plan.
+2. If subscription intent was monthly but stored as `daily`, `PATCH` meal `meal_type=monthly`.
+3. Re-check summary (`service_days`, `expected_servings`); keep existing plan lines.
+4. Finalize when main sum matches. Do not touch published plans / subscriptions / wallet.
 
 ## Errors
 
 | Case | Status |
 |------|--------|
+| Missing / invalid `meal_type` on create | 400 |
 | Missing / invalid `meal_period` on create | 400 |
 | Finalize main servings ≠ expected | 400 / validation |
 

@@ -318,6 +318,74 @@ class MealCyclePlanSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class MealCyclePlanSummaryCycleSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    year = serializers.IntegerField()
+    month = serializers.IntegerField()
+    cycle_days = serializers.IntegerField(
+        help_text='Calendar days in the cycle month (capacity basis).',
+    )
+    total_meals = serializers.IntegerField(
+        help_text='Kitchen calendar capacity (cycle_days × 2). Not the package finalize target.',
+    )
+
+
+class MealCyclePlanSummaryMealCategorySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    meal_name = serializers.CharField()
+    meal_type = serializers.CharField()
+    meal_period = serializers.CharField()
+    total_price = serializers.CharField(allow_null=True)
+    pricing_status = serializers.CharField()
+
+
+class MealCyclePlanSummaryLineSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    ingredient_id = serializers.IntegerField()
+    ingredient_name = serializers.CharField()
+    product_role = serializers.CharField()
+    servings_count = serializers.IntegerField()
+    resolved_cost_per_customer = serializers.CharField(allow_null=True)
+    cost_per_customer = serializers.CharField(allow_null=True)
+    line_product_cost = serializers.CharField()
+    estimated_kg = serializers.CharField(allow_null=True)
+    price_per_kg = serializers.CharField(allow_null=True)
+    customers_per_kg = serializers.CharField(allow_null=True)
+
+
+class MealCyclePlanSummarySerializer(serializers.Serializer):
+    """OpenAPI / response documentation for build_plan_summary()."""
+
+    plan_id = serializers.IntegerField()
+    status = serializers.CharField()
+    cycle = MealCyclePlanSummaryCycleSerializer()
+    meal_category = MealCyclePlanSummaryMealCategorySerializer()
+    profit_percent = serializers.CharField()
+    per_meal_operational_cost = serializers.CharField()
+    service_days = serializers.IntegerField(
+        help_text=(
+            'Package service days used for expected_servings '
+            '(service_days_for_meal_type × periods_per_day). Distinct from cycle_days.'
+        ),
+    )
+    main_servings_total = serializers.IntegerField()
+    main_servings_expected = serializers.IntegerField()
+    expected_servings = serializers.IntegerField()
+    lines = MealCyclePlanSummaryLineSerializer(many=True)
+    product_cost = serializers.CharField()
+    other_cost = serializers.CharField()
+    profit = serializers.CharField()
+    total_cost = serializers.CharField()
+    per_meal_rate = serializers.CharField()
+    suggested_package_price = serializers.CharField()
+    published_meal_total_price = serializers.CharField(allow_null=True)
+    published_price_status = serializers.CharField()
+    published_price_delta = serializers.CharField(allow_null=True)
+    realized_profit_margin_percent = serializers.CharField(allow_null=True)
+    finalized_at = serializers.CharField(allow_null=True)
+    using_snapshot = serializers.BooleanField()
+
+
 class MealCyclePlanCostPreviewSerializer(serializers.Serializer):
     ingredient_public_ids = serializers.ListField(
         child=serializers.UUIDField(),

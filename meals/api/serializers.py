@@ -84,6 +84,7 @@ class MealCreateUpdateSerializer(serializers.ModelSerializer):
             'is_active',
         )
         extra_kwargs = {
+            'meal_type': {'required': True},
             'meal_period': {'required': True},
         }
 

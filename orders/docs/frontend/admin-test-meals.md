@@ -12,7 +12,9 @@ Backend contracts for the React Admin Panel. No Admin Panel code ships in this c
 1. **Order list** — filters, search, pagination
 2. **Order detail** — fulfillment + payment fields + conversion flags
 3. **Record / correct payment** — audit trail
-4. **Analytics** — KPIs + chart series
+4. **Cancel order** — admin cancel before meal-off deadline
+5. **Analytics** — KPIs + chart series
+6. **Daily summary** — sidebar Test/Guest badge counts (shared ops endpoint)
 
 ## List
 
@@ -67,6 +69,64 @@ Customers calling this endpoint receive `401`/`403`.
 - Already-paid orders are idempotent (no second revenue count).
 - Recording payment **does not** change `order_status`.
 - To correct/refund, send `payment_status` (`paid` \| `unpaid` \| `refunded`) with optional amount/notes — creates an audit `TestMealPaymentEvent`.
+
+## Cancel
+
+`POST /api/v1/web/orders/test-meals/orders/{public_id}/cancel/`
+
+Optional body:
+
+```json
+{
+  "reason": "Customer requested cancel via support"
+}
+```
+
+- Empty body is allowed; backend stores a default reason (`Cancelled by admin`) when `reason` is omitted/blank.
+- Cancellable statuses: `confirmed`, `preparing` (same as customer cancel).
+- Cutoff: same Test/Guest order-window rule (`now >=` meal-off deadline → closed).
+- Success `200` returns the admin Test Meal detail payload (`order_status=cancelled`, `cancelled_at`, `cancellation_reason`).
+- Linked scheduled deliveries are skipped with admin skip source; cancelled orders do not consume lifetime Test Meal quota.
+
+Error codes (`422` unless auth fails):
+
+| `error_code` | When |
+|--------------|------|
+| `ORDER_NOT_FOUND` | Unknown `public_id` |
+| `ORDER_NOT_CANCELLABLE` | Wrong status (already cancelled / delivered / failed / …) |
+| `CUTOFF_PASSED` | At or after meal-off cancel deadline |
+
+Customers must keep using `POST /api/v1/test-meals/orders/{public_id}/cancel/` (ownership-scoped). This admin path requires `IsVerifiedAdmin`.
+
+## Meal orders daily summary (sidebar badges)
+
+`GET /api/v1/web/orders/meal-orders-daily-summary/`
+
+Verified-admin only. Independent of Kitchen Today. Always returns `200` with integer counts (including `0`).
+
+Example:
+
+```json
+{
+  "date": "2026-12-17",
+  "current_meal_period": "lunch",
+  "test_meal_count": 0,
+  "guest_meal_count": 0,
+  "meal_period_ends_at": "2026-12-17T16:00:00+06:00",
+  "cancelled_orders_excluded": true
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `date` | Server business date (meal-off timezone) used for counts |
+| `current_meal_period` | `lunch` \| `dinner` — never null. Pre-lunch empty delivery window maps to upcoming **lunch** |
+| `test_meal_count` | Test Meal **order** rows for date+period excluding `cancelled` and `failed` |
+| `guest_meal_count` | Guest Meal **order** rows for date+period excluding `cancelled` (not box quantity) |
+| `meal_period_ends_at` | ISO timestamp when the returned period selection changes (refetch hint) |
+| `cancelled_orders_excluded` | Always `true` |
+
+Unauthenticated / non-admin → `401` / `403`.
 
 ## Analytics
 
