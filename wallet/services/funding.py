@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from decimal import Decimal
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -38,6 +38,14 @@ logger = logging.getLogger(__name__)
 PROVIDER_RECHARGE_METHODS = frozenset(WalletTransaction.PROVIDER_RECHARGE_METHODS)
 
 
+class RechargeMinimumResolution(NamedTuple):
+    """Customer-effective recharge floor from Admin Settings + recharge history."""
+
+    is_first_time: bool
+    effective_minimum: Decimal
+    regular_minimum: Decimal
+
+
 class DuplicateProviderRefError(WalletError):
     """Recharge provider transaction id already used."""
 
@@ -55,12 +63,74 @@ class FundingRequestConflictError(WalletError):
 
 
 class RechargeBelowMinimumError(WalletError):
-    """Recharge amount is below the admin-configured minimum."""
+    """Recharge amount is below the customer-effective minimum."""
 
     def __init__(self, minimum: Decimal):
         self.minimum = minimum.quantize(Decimal('0.01'))
         super().__init__(f'Minimum recharge amount is {self.minimum:.2f} BDT.')
         self.code = 'RECHARGE_BELOW_MINIMUM'
+
+
+class BelowRegularRechargePendingError(WalletError):
+    """Second below-regular pending blocked while one already exists."""
+
+    def __init__(
+        self,
+        message: str = (
+            'A below-regular recharge request is already pending. '
+            'Wait for approval or rejection before submitting another.'
+        ),
+    ):
+        super().__init__(message)
+        self.code = 'BELOW_REGULAR_RECHARGE_PENDING'
+
+
+class FirstTimeFloorConflictError(WalletError):
+    """Approve blocked: first-time floor already consumed by a completed recharge."""
+
+    def __init__(
+        self,
+        message: str = (
+            'This recharge cannot be approved because a completed recharge '
+            'already exists and the amount is below the regular minimum.'
+        ),
+    ):
+        super().__init__(message)
+        self.code = 'FIRST_TIME_FLOOR_CONFLICT'
+
+
+def resolve_recharge_minimum(wallet: Wallet) -> RechargeMinimumResolution:
+    """
+    Derive first-time flag and effective minimum from live Admin Settings.
+
+    First-time = no completed ``type=recharge`` history. Referral/refund/adjustment
+    credits and pending/failed recharges do not end first-time eligibility.
+    """
+    settings_obj = get_order_wallet_settings()
+    regular = Decimal(settings_obj.minimum_recharge_amount).quantize(Decimal('0.01'))
+    subscription_min = Decimal(settings_obj.min_wallet_balance_to_order).quantize(
+        Decimal('0.01')
+    )
+    is_first_time = not WalletTransaction.objects.filter(
+        wallet_id=wallet.pk,
+        type=WalletTransaction.Type.RECHARGE,
+        status=WalletTransaction.Status.COMPLETED,
+    ).exists()
+    effective = subscription_min if is_first_time else regular
+    return RechargeMinimumResolution(
+        is_first_time=is_first_time,
+        effective_minimum=effective,
+        regular_minimum=regular,
+    )
+
+
+def _has_pending_below_regular(wallet: Wallet, regular_minimum: Decimal) -> bool:
+    return WalletTransaction.objects.filter(
+        wallet_id=wallet.pk,
+        type=WalletTransaction.Type.RECHARGE,
+        status=WalletTransaction.Status.PENDING,
+        amount__lt=regular_minimum,
+    ).exists()
 
 
 def sanitize_transaction_id(value: str) -> str:
@@ -247,9 +317,6 @@ def request_recharge(
         raise ManualFundingDisabledError('Manual wallet funding is currently disabled.')
 
     amount = validate_amount(amount)
-    minimum = get_order_wallet_settings().minimum_recharge_amount
-    if amount < minimum:
-        raise RechargeBelowMinimumError(minimum)
     method = _normalize_payment_method(payment_method)
     external_ref = sanitize_transaction_id(transaction_id)
     if not external_ref:
@@ -269,6 +336,14 @@ def request_recharge(
     if existing is not None:
         locked.refresh_from_db()
         return locked, existing, False
+
+    resolution = resolve_recharge_minimum(locked)
+    if amount < resolution.effective_minimum:
+        raise RechargeBelowMinimumError(resolution.effective_minimum)
+    if amount < resolution.regular_minimum and _has_pending_below_regular(
+        locked, resolution.regular_minimum
+    ):
+        raise BelowRegularRechargePendingError()
 
     _ensure_active_for_customer(locked)
 
@@ -500,6 +575,18 @@ def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
 
     wallet = Wallet.objects.select_for_update().get(pk=locked_txn.wallet_id)
     # Admin resolution allowed even if wallet is frozen after submit.
+
+    regular_minimum = Decimal(
+        get_order_wallet_settings().minimum_recharge_amount
+    ).quantize(Decimal('0.01'))
+    if locked_txn.amount < regular_minimum:
+        has_completed_recharge = WalletTransaction.objects.filter(
+            wallet_id=wallet.pk,
+            type=WalletTransaction.Type.RECHARGE,
+            status=WalletTransaction.Status.COMPLETED,
+        ).exists()
+        if has_completed_recharge:
+            raise FirstTimeFloorConflictError()
 
     previous_balance = wallet.balance
     _apply_credit(wallet, locked_txn.amount, BUCKET_RECHARGE)

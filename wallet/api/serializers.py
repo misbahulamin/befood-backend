@@ -6,7 +6,11 @@ from orders.services.meal_payment import MEAL_DELIVERY_PURPOSE
 from orders.services.order_wallet_settings import get_order_wallet_settings
 from user_management.validators import format_bd_phone_e164
 from wallet.models import Wallet, WalletTransaction
-from wallet.services.funding import PROVIDER_RECHARGE_METHODS, sanitize_transaction_id
+from wallet.services.funding import (
+    PROVIDER_RECHARGE_METHODS,
+    resolve_recharge_minimum,
+    sanitize_transaction_id,
+)
 from wallet.services.ledger import MAX_FUNDING_AMOUNT, MIN_FUNDING_AMOUNT
 
 
@@ -26,6 +30,8 @@ class WalletSerializer(serializers.ModelSerializer):
     low_balance_reminder_threshold = serializers.SerializerMethodField()
     meal_stop_threshold = serializers.SerializerMethodField()
     minimum_recharge_amount = serializers.SerializerMethodField()
+    is_first_time_recharge = serializers.SerializerMethodField()
+    effective_minimum_recharge_amount = serializers.SerializerMethodField()
     withdrawable_balance = serializers.SerializerMethodField()
 
     class Meta:
@@ -42,6 +48,8 @@ class WalletSerializer(serializers.ModelSerializer):
             'low_balance_reminder_threshold',
             'meal_stop_threshold',
             'minimum_recharge_amount',
+            'is_first_time_recharge',
+            'effective_minimum_recharge_amount',
             'created_at',
             'updated_at',
         )
@@ -54,6 +62,13 @@ class WalletSerializer(serializers.ModelSerializer):
     def _threshold_str(self, amount: Decimal) -> str:
         return f'{amount.quantize(Decimal("0.01")):.2f}'
 
+    def _recharge_minimum(self, obj):
+        cached = getattr(obj, '_resolved_recharge_minimum', None)
+        if cached is None:
+            cached = resolve_recharge_minimum(obj)
+            obj._resolved_recharge_minimum = cached
+        return cached
+
     def get_min_wallet_balance_to_order(self, obj):
         return self._threshold_str(get_order_wallet_settings().min_wallet_balance_to_order)
 
@@ -64,7 +79,14 @@ class WalletSerializer(serializers.ModelSerializer):
         return self._threshold_str(get_order_wallet_settings().meal_stop_threshold)
 
     def get_minimum_recharge_amount(self, obj):
-        return self._threshold_str(get_order_wallet_settings().minimum_recharge_amount)
+        """Admin regular Minimum Recharge Amount (not customer-effective)."""
+        return self._threshold_str(self._recharge_minimum(obj).regular_minimum)
+
+    def get_is_first_time_recharge(self, obj):
+        return self._recharge_minimum(obj).is_first_time
+
+    def get_effective_minimum_recharge_amount(self, obj):
+        return self._threshold_str(self._recharge_minimum(obj).effective_minimum)
 
 class DeliveryFeeInfoSerializer(serializers.Serializer):
     payment_month = serializers.IntegerField(allow_null=True)

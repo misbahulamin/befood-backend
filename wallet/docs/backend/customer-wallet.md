@@ -161,10 +161,18 @@ Must exit 0 (no live pending/completed provider-ref duplicates) before applying 
 
 Legacy `recharge_wallet` / `withdraw_wallet` remain in `ledger.py` for transitional callers but **must not** be used by customer APIs.
 
-## Minimum recharge amount
+## Minimum recharge amount (first-time effective)
 
-- OrderWalletSettings.minimum_recharge_amount (default 500.00 BDT).
-- request_recharge rejects amount < minimum with code RECHARGE_BELOW_MINIMUM (HTTP 400) including minimum_recharge_amount.
-- Exact minimum valid; Decimal comparison; existing pending rows untouched.
-- Exposed in wallet summary and admin order-wallet-settings GET/PATCH.
+- Admin settings (no new fields):
+  - `minimum_recharge_amount` — regular Minimum Recharge Amount
+  - `min_wallet_balance_to_order` — Subscription Minimum (first-time floor)
+- `resolve_recharge_minimum(wallet)` derives:
+  - `is_first_time` — no completed `type=recharge` history
+  - `effective_minimum` — Subscription Minimum when first-time, else regular
+- `request_recharge` rejects amount < effective minimum with `RECHARGE_BELOW_MINIMUM` (HTTP 400); response `minimum_recharge_amount` is the **effective** floor applied.
+- Concurrent safeguard: while a pending recharge with `amount < regular` exists, another below-regular pending is rejected (`BELOW_REGULAR_RECHARGE_PENDING`, 409).
+- Approve safeguard: below-regular pending cannot complete if another completed recharge already exists (`FIRST_TIME_FLOOR_CONFLICT`, 409).
+- Exact minimum valid; Decimal comparison; existing pending rows untouched by later setting changes.
+- Wallet summary exposes additive `is_first_time_recharge` + `effective_minimum_recharge_amount`; `minimum_recharge_amount` remains the admin regular value.
+- Admin order-wallet-settings GET/PATCH still manage the two threshold fields only.
 

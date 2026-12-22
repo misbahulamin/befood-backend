@@ -7,7 +7,9 @@ from rest_framework.views import APIView
 from wallet.api.permissions import IsVerifiedWalletCustomer
 from wallet.models import WalletTransaction
 from wallet.services.funding import (
+    BelowRegularRechargePendingError,
     DuplicateProviderRefError,
+    FirstTimeFloorConflictError,
     FundingRequestConflictError,
     RechargeBelowMinimumError,
     approve_recharge,
@@ -69,9 +71,15 @@ def _funding_error_response(exc):
             PlatformFloatError,
             DuplicateProviderRefError,
             FundingRequestConflictError,
+            BelowRegularRechargePendingError,
+            FirstTimeFloorConflictError,
         ),
     ):
-        return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        payload = {'detail': str(exc)}
+        code = getattr(exc, 'code', None)
+        if code:
+            payload['code'] = code
+        return Response(payload, status=status.HTTP_409_CONFLICT)
     if isinstance(exc, (InvalidAmountError, InsufficientFundsError, WalletFrozenError)):
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(
@@ -111,7 +119,10 @@ class WalletDetailView(APIView):
             '(phone or email or social — email not required for phone users). '
             'Creates an active BDT wallet with balance 0.00 on first access. '
             'Includes admin-configured thresholds: min_wallet_balance_to_order '
-            '(subscribe floor), low_balance_reminder_threshold, and meal_stop_threshold. '
+            '(subscribe floor), low_balance_reminder_threshold, meal_stop_threshold, '
+            'and minimum_recharge_amount (regular recharge floor). Also exposes '
+            'is_first_time_recharge and effective_minimum_recharge_amount '
+            '(Subscription Minimum when first-time, otherwise regular minimum). '
             'withdrawable_balance is max(0, recharge_balance - meal_stop_threshold) '
             'while subscribed; after cancel it is max(0, recharge_balance - '
             'finalized_meal_liability) using the same per-meal charge amounts as '

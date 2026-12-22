@@ -84,7 +84,8 @@ class ApproveRechargeMealResumeTests(TestCase):
         platform.save(update_fields=['balance', 'updated_at'])
 
         settings_obj = OrderWalletSettings.load()
-        settings_obj.min_wallet_balance_to_order = Decimal('500.00')
+        # Zero both floors so first-time effective minimum allows small test recharges.
+        settings_obj.min_wallet_balance_to_order = Decimal('0.00')
         settings_obj.low_balance_reminder_threshold = Decimal('300.00')
         settings_obj.meal_stop_threshold = Decimal('150.00')
         settings_obj.minimum_recharge_amount = Decimal('0.00')
@@ -241,7 +242,8 @@ class ApproveRechargeMealResumeAPITests(APITestCase):
         platform.save(update_fields=['balance', 'updated_at'])
 
         settings_obj = OrderWalletSettings.load()
-        settings_obj.min_wallet_balance_to_order = Decimal('500.00')
+        # Zero both floors so first-time effective minimum allows small test recharges.
+        settings_obj.min_wallet_balance_to_order = Decimal('0.00')
         settings_obj.low_balance_reminder_threshold = Decimal('300.00')
         settings_obj.meal_stop_threshold = Decimal('150.00')
         settings_obj.minimum_recharge_amount = Decimal('0.00')
