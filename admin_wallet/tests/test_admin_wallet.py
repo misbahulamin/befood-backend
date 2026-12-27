@@ -36,7 +36,6 @@ from wallet.services.funding import (
     approve_recharge,
     approve_withdraw,
     request_recharge,
-    request_withdraw,
 )
 from wallet.services.ledger import (
     PlatformFloatError,
@@ -44,6 +43,7 @@ from wallet.services.ledger import (
     debit_wallet,
     get_or_create_wallet,
 )
+from wallet.tests.withdraw_helpers import request_test_withdraw
 
 
 def _approved_recharge(profile, amount, admin_user, *, trx_suffix, note='', idempotency_key=None):
@@ -310,6 +310,8 @@ class AdminWalletIngestionTests(APITestCase):
         settings_obj = OrderWalletSettings.load()
         settings_obj.min_wallet_balance_to_order = Decimal('0.00')
         settings_obj.meal_stop_threshold = Decimal('0.00')
+        # This ledger fixture uses small recharge amounts; minimum policy has dedicated tests.
+        settings_obj.minimum_recharge_amount = Decimal('10.00')
         settings_obj.save()
 
         self.wallet = get_or_create_wallet(self.customer_profile)
@@ -636,7 +638,7 @@ class AdminWalletIngestionTests(APITestCase):
         before = platform.balance
         funding_before = platform.total_customer_funding or Decimal('0.00')
         withdrawals_before = platform.total_customer_withdrawals or Decimal('0.00')
-        _, pending, _ = request_withdraw(self.customer_profile, Decimal('30.00'))
+        _, pending, _ = request_test_withdraw(self.customer_profile, Decimal('30.00'))
         txn = approve_withdraw(pending, reviewed_by=self.admin_user)
         platform.refresh_from_db()
         self.assertEqual(platform.balance, before - Decimal('30.00'))
@@ -676,7 +678,7 @@ class AdminWalletIngestionTests(APITestCase):
             reason='Ops cost',
             actor_admin=AdminProfile.objects.get(user=self.admin_user),
         )
-        _, pending, _ = request_withdraw(self.customer_profile, Decimal('200.00'))
+        _, pending, _ = request_test_withdraw(self.customer_profile, Decimal('200.00'))
         approve_withdraw(pending, reviewed_by=self.admin_user)
 
         payload = dashboard_payload()
@@ -697,7 +699,7 @@ class AdminWalletIngestionTests(APITestCase):
         platform = get_or_create_platform_wallet()
         platform.balance = Decimal('0.00')
         platform.save(update_fields=['balance', 'updated_at'])
-        _, pending, _ = request_withdraw(self.customer_profile, Decimal('10.00'))
+        _, pending, _ = request_test_withdraw(self.customer_profile, Decimal('10.00'))
         customer_before = get_or_create_wallet(self.customer_profile).balance
         withdraw_count = AdminWalletTransaction.objects.filter(
             type=AdminWalletTransaction.Type.CUSTOMER_WITHDRAW,
