@@ -1,6 +1,10 @@
+import csv
+from io import StringIO
+
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import ViewSet
@@ -29,7 +33,26 @@ class ChurnPagination(PageNumberPagination):
     max_page_size = 100
 
 
+class ChurnCSVRenderer(BaseRenderer):
+    """Negotiate CSV exports; successful downloads use an existing HttpResponse."""
+
+    media_type = 'text/csv'
+    format = 'csv'
+    charset = 'utf-8'
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if data is None:
+            return b''
+        # DRF errors may still need rendering when CSV was requested.
+        buffer = StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(['detail'])
+        writer.writerow([str(data)])
+        return buffer.getvalue().encode(self.charset)
+
+
 class AdminChurnCustomersView(APIView):
+    renderer_classes = [*APIView.renderer_classes, ChurnCSVRenderer]
     permission_classes = [IsVerifiedAdmin]
     pagination_class = ChurnPagination
 

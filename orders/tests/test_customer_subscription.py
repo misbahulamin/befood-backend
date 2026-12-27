@@ -176,7 +176,10 @@ class CustomerSubscriptionAPITestCase(APITestCase):
 
     def _subscribe_payload(self, plan=None):
         plan = plan or self.plan
-        return {'plan_public_id': str(plan.public_id)}
+        return {
+            'plan_public_id': str(plan.public_id),
+            'delivery_fee_method': CustomerSubscription.DeliveryFeeMethod.MONTHLY,
+        }
 
     def test_catalog_lists_active_subscribable_plans_only(self):
         self._auth()
@@ -362,6 +365,7 @@ class CustomerSubscriptionAPITestCase(APITestCase):
         self.assertEqual(empty.status_code, status.HTTP_200_OK)
         self.assertIsNone(empty.data['current_subscription'])
         created = self.client.post(self.subscriptions_url, self._subscribe_payload(), format='json')
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
         public_id = created.data['public_id']
         current = self.client.get(self.current_url)
         self.assertEqual(current.data['current_subscription']['public_id'], public_id)
@@ -384,6 +388,7 @@ class CustomerSubscriptionAPITestCase(APITestCase):
         """After both same-day cutoffs, today stays scheduled; future dates skip."""
         self._auth()
         created = self.client.post(self.subscriptions_url, self._subscribe_payload(), format='json')
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
         public_id = created.data['public_id']
         subscription = CustomerSubscription.objects.get(public_id=public_id)
         today_slots = list(

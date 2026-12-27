@@ -20,7 +20,13 @@ from meals.models import (
     MonthlyMenuSlot,
     MonthlyMenuSlotItem,
 )
-from orders.models import MealOffSettings, Order, OrderDelivery, OrderWalletSettings
+from orders.models import (
+    CustomerSubscription,
+    MealOffSettings,
+    Order,
+    OrderDelivery,
+    OrderWalletSettings,
+)
 from orders.services.meal_demand import build_kitchen_requirement, get_demand
 from orders.services.meal_off import CUTOFF_PASSED_NOTE, system_skip_past_cutoff_deliveries_for_customer
 from orders.services.wallet_balance_thresholds import (
@@ -372,7 +378,19 @@ class LowBalanceRechargeCutoffSkipTests(TestCase):
     @patch('orders.services.wallet_balance_thresholds.spendable_balance')
     def test_cron_resume_applies_cutoff_skip(self, mock_spendable):
         customer = self._make_customer('cron')
-        lunch = self._create_delivery(customer, OrderDelivery.MealPeriod.LUNCH)
+        subscription = CustomerSubscription.objects.create(
+            customer=customer,
+            meal=self.meal,
+            meal_name_snapshot=self.meal.meal_name,
+            meal_period_snapshot='both',
+            started_on=self.service_date,
+        )
+        lunch = OrderDelivery.objects.create(
+            subscription=subscription,
+            service_date=self.service_date,
+            meal_period=OrderDelivery.MealPeriod.LUNCH,
+            status=OrderDelivery.DeliveryStatus.SCHEDULED,
+        )
         apply_meal_service_block(customer)
         mock_spendable.return_value = Decimal('500.00')
 
@@ -399,7 +417,7 @@ class LowBalanceRechargeCutoffSkipTests(TestCase):
         _set_wallet_balance(wallet, Decimal('500.00'))
 
         with patch(
-            'orders.services.wallet_balance_thresholds.meal_off_business_now',
+            'orders.services.meal_off.meal_off_business_now',
             return_value=datetime(2026, 9, 13, 8, 0, tzinfo=ZoneInfo('Asia/Dhaka')),
         ):
             self.assertTrue(maybe_resume_after_wallet_credit(customer))

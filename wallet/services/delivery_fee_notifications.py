@@ -35,7 +35,7 @@ def notify_customer_delivery_fee_deducted(payment_id: int) -> None:
     try:
         with transaction.atomic():
             payment = (
-                DeliveryFeePayment.objects.select_for_update()
+                DeliveryFeePayment.objects.select_for_update(of=('self',))
                 .select_related('customer__user', 'wallet_transaction', 'wallet_transaction__wallet')
                 .get(pk=payment_id)
             )

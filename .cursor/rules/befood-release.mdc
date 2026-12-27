@@ -1,0 +1,9 @@
+---
+description: BeFood production and CI checks
+alwaysApply: true
+---
+
+Preserve current users and stored data. Add regression tests for changed behavior. Keep secrets out of source, logs and client bundles.
+Use an isolated PostgreSQL database with DJANGO_ENV=local and DJANGO_SETTINGS_MODULE=core.settings.ci on a disposable runner. Run pip check, Django check, makemigrations --check --dry-run, migrate --noinput, migrate --check, collectstatic and the full Django test suite. Never use production credentials for tests.
+Keep migrations compatible with the currently deployed process. Split removal and backfills into later releases. Test wallet idempotency, subscription cutoffs in Asia/Dhaka, permissions and older mobile clients when affected. Verify supervisor, API, static assets and cron after release. Never reverse a data migration without a recovery plan.
+Use the repository workflow as the release checklist. Never bypass a failed check, suppress a failing test, or deploy untested changes. Report skipped checks. Deploy only from main after validation. Record the previous working revision and verify the live service before declaring success.

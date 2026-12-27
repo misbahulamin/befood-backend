@@ -442,7 +442,8 @@ def reverse_referral_commission(
 
     amount = locked.commission_amount
     wallet = get_or_create_wallet(locked.referrer)
-    idem_key = f'referral-commission-reversal:{locked.public_id}'
+    # Both wallet ledgers limit idempotency keys to 64 characters.
+    idem_key = f'referral-reversal:{locked.public_id}'
 
     customer_txn = debit_wallet(
         wallet,
