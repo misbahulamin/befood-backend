@@ -69,7 +69,8 @@ class OnaharEngineTests(TestCase):
             total_price=Decimal('1500.00'),
             meal_thumbnail=make_test_image('pkg.jpg'),
         )
-        today = date.today()
+        self.month_start = date.today().replace(day=1)
+        today = self.month_start
         self.order = Order.objects.create(
             customer=self.customer,
             meal=self.meal,
@@ -89,7 +90,7 @@ class OnaharEngineTests(TestCase):
         settings.save(update_fields=['contribution_target', 'updated_at'])
 
     def _delivery(self, day_offset=0):
-        d = date.today() + timedelta(days=day_offset)
+        d = self.month_start + timedelta(days=day_offset)
         return OrderDelivery.objects.create(
             order=self.order,
             service_date=d,

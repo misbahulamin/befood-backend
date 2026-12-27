@@ -82,15 +82,19 @@ class BrandedAuthEmailTests(TestCase):
         )
         self.assertEqual(build_greeting(user, profile), 'Hello Karim bhaiya/apu')
 
-    def test_activation_email_html_is_branded_without_otp_boxes(self):
+    def test_activation_email_html_is_branded_with_verification_code(self):
         user, _ = self._make_customer()
         request = self.factory.get('/')
         request.META['HTTP_HOST'] = 'api.example.test'
         send_activation_email(request, user)
         self.assertEqual(len(mail.outbox), 1)
         message = mail.outbox[0]
-        self.assertIn('Welcome to Befood', message.subject)
+        self.assertRegex(message.subject, r'^\d{6} is your sign-in verification code$')
+        otp = message.subject.split()[0]
         html = message.alternatives[0][0]
+        self.assertIn('Welcome to Befood', html)
+        self.assertIn(otp, html)
+        self.assertIn(otp, message.body)
         self.assertIn(
             'https://befood-media-storage.s3.ap-south-1.amazonaws.com/'
             'logo/befood_logo_for_template.png',
@@ -102,8 +106,7 @@ class BrandedAuthEmailTests(TestCase):
         self.assertIn('icon-facebook.png', html)
         self.assertIn('icon-instagram.png', html)
         self.assertIn('icon-whatsapp.png', html)
-        self.assertNotIn('Your verification code', html)
-        self.assertNotIn('verification-code', html.lower())
+        self.assertIn('verification code', html.lower())
         self.assertNotIn('Best Regards', html)
         self.assertNotIn('The Befood Team', html)
         self.assertNotIn('background-color:#FFD100', html)

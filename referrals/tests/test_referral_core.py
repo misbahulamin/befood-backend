@@ -273,8 +273,13 @@ class ReferralCommissionTests(TestCase):
         delivery = self._delivery(self._referred_sub())
         self._ensure_referrer_delivered()
         row = credit_referral_commission_for_delivery(delivery)
+        wallet = get_or_create_wallet(self.referrer)
+        before = wallet.commission_balance
+        amount = row.commission_amount
         reverse_referral_commission(row, reason='admin correction')
         row.refresh_from_db()
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.commission_balance, before - amount)
         self.assertEqual(row.status, ReferralCommission.Status.REVERSED)
         with self.assertRaises(ReferralError):
             reverse_referral_commission(row, reason='again')

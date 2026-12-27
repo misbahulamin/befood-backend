@@ -136,7 +136,7 @@ class SubscriptionCancellationReasonTests(APITestCase):
         self.assertEqual(row.cancelled_by, SubscriptionCancellation.CancelledBy.CUSTOMER)
 
     @patch(
-        'orders.services.subscription_service.estimate_delivery_charge',
+        'orders.services.meal_payment.estimate_delivery_charge',
         return_value=Decimal('100.00'),
     )
     def test_admin_cancel_persists_reason(self, _mock_estimate):
