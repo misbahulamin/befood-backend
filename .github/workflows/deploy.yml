@@ -119,31 +119,28 @@ jobs:
 
 
             # ----------------------------------
-            # Update source code (deterministic sync)
-            # Always match origin/main. Discard local edits to tracked
-            # files (e.g. dirty cron scripts) so deploy never fails on
-            # "local changes would be overwritten by merge".
-            # Untracked files (.env, logs, sockets) are not removed.
+            # Update source code only to the exact revision validated by CI.
+            # Preserve tracked local edits and production configuration.
             # ----------------------------------
-            echo "2. Syncing working tree to origin/main..."
+            echo "2. Checking production working tree..."
+            if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+              echo "ERROR: Production has tracked local changes; deployment stopped to preserve them."
+              git status --short --untracked-files=no
+              exit 1
+            fi
 
             git fetch origin main
             test "$(git rev-parse FETCH_HEAD)" = "$1" || { echo "Superseded commit"; exit 1; }
 
-            git checkout main
-
-            echo "Working tree before reset (dirty tracked files will be discarded):"
-            git status --short || true
-
-            git reset --hard "$1"
+            git switch main
+            git merge --ff-only "$1"
 
             if [ "$(git rev-parse HEAD)" != "$1" ]; then
-              echo "ERROR: HEAD does not match origin/main after reset."
+              echo "ERROR: HEAD does not match the tested revision."
               exit 1
             fi
 
             echo "Synced to $(git rev-parse --short HEAD)"
-            git status --short || true
 
 
             # ----------------------------------
