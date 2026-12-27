@@ -27,6 +27,18 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install ruff==0.11.12
       - run: ruff check --select E9,F63,F7,F82 --exclude migrations .
+      - name: Verify managed cron scripts
+        run: |
+          for script in scripts/cron/*.sh; do bash -n "$script"; done
+          test -x scripts/cron/install_managed_cron.sh
+          test -x scripts/cron/run_auto_deliver.sh
+          test -x scripts/cron/run_auto_skip_low_balance_meals.sh
+          test -x scripts/cron/run_cancel_long_meal_block_subscriptions.sh
+          test -x scripts/cron/run_ensure_subscription_deliveries.sh
+          test -x scripts/cron/run_monthly_delivery_fee_billing.sh
+          test -x scripts/cron/run_support_auto_replies.sh
+          test -x scripts/cron/run_unassigned_delivery_digest.sh
+          test -x scripts/cron/run_wallet_threshold_check.sh
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -123,17 +135,36 @@ jobs:
             # Preserve tracked local edits and production configuration.
             # ----------------------------------
             echo "2. Checking production working tree..."
-            if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-              echo "ERROR: Production has tracked local changes; deployment stopped to preserve them."
+            # Old releases tracked the managed cron scripts as non-executable,
+            # while the installer chmods them. Accept only that known mode drift.
+            if ! git diff --cached --quiet || ! git -c core.fileMode=false diff --quiet; then
+              echo "ERROR: Production has staged changes or real content changes; preserving them."
               git status --short --untracked-files=no
               exit 1
             fi
 
+            while IFS= read -r -d '' changed; do
+              case "$changed" in
+                scripts/cron/install_managed_cron.sh|scripts/cron/run_auto_deliver.sh|scripts/cron/run_auto_skip_low_balance_meals.sh|scripts/cron/run_cancel_long_meal_block_subscriptions.sh|scripts/cron/run_ensure_subscription_deliveries.sh|scripts/cron/run_monthly_delivery_fee_billing.sh|scripts/cron/run_support_auto_replies.sh|scripts/cron/run_unassigned_delivery_digest.sh|scripts/cron/run_wallet_threshold_check.sh)
+                  if [ ! -x "$changed" ]; then
+                    echo "ERROR: Unexpected non-executable cron script: $changed"
+                    exit 1
+                  fi
+                  ;;
+                *)
+                  echo "ERROR: Unexpected file mode change: $changed"
+                  exit 1
+                  ;;
+              esac
+            done < <(git diff --name-only -z)
+
             git fetch origin main
             test "$(git rev-parse FETCH_HEAD)" = "$1" || { echo "Superseded commit"; exit 1; }
+            test "$(git branch --show-current)" = main || { echo "Production checkout must be on main"; exit 1; }
 
-            git switch main
-            git merge --ff-only "$1"
+            # Ignore only executable metadata during the fast-forward, never file bytes.
+            git -c core.fileMode=false merge --ff-only "$1"
+            test -z "$(git status --porcelain --untracked-files=no)" || { echo "ERROR: Post-sync working tree is not clean"; exit 1; }
 
             if [ "$(git rev-parse HEAD)" != "$1" ]; then
               echo "ERROR: HEAD does not match the tested revision."
