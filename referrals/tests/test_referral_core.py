@@ -25,7 +25,7 @@ from referrals.services.eligibility import ReferralError
 from referrals.services.settings import update_referral_commission_percent
 from user_management.models import CustomerProfile
 from wallet.models import WalletTransaction
-from wallet.services.funding import request_withdraw
+from wallet.tests.withdraw_helpers import request_test_withdraw
 from wallet.services.ledger import (
     STRATEGY_COMMISSION_FIRST,
     InsufficientFundsError,
@@ -89,7 +89,11 @@ class WalletBucketTests(TestCase):
             type=WalletTransaction.Type.REFERRAL_COMMISSION,
         )
         with self.assertRaises(InsufficientFundsError):
-            request_withdraw(customer, Decimal('10.00'))
+            request_test_withdraw(customer, Decimal('10.00'))
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.recharge_balance, Decimal('0.00'))
+        self.assertEqual(wallet.commission_balance, Decimal('50.00'))
+        self.assertEqual(wallet.balance, Decimal('50.00'))
 
 
 @override_settings(REFERRAL_ENABLED=True, REFERRAL_COMMISSION_PERCENT='5')
