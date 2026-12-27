@@ -132,7 +132,7 @@ class IdentityVerificationOrRuleAPITests(APITestCase):
         response = self.client.post(
             self.recharge_url,
             {
-                'amount': '50.00',
+                'amount': '500.00',
                 'payment_method': 'bkash',
                 'transaction_id': 'EMAIL-OR-TX-1',
             },
@@ -147,7 +147,7 @@ class IdentityVerificationOrRuleAPITests(APITestCase):
         response = self.client.post(
             self.recharge_url,
             {
-                'amount': '50.00',
+                'amount': '500.00',
                 'payment_method': 'nagad',
                 'transaction_id': 'PHONE-OR-TX-1',
             },
@@ -162,7 +162,7 @@ class IdentityVerificationOrRuleAPITests(APITestCase):
         response = self.client.post(
             self.recharge_url,
             {
-                'amount': '10.00',
+                'amount': '500.00',
                 'payment_method': 'bkash',
                 'transaction_id': 'UNVER-OR-1',
             },
