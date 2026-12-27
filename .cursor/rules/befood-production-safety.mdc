@@ -1,0 +1,99 @@
+---
+description: Mandatory production safety, backward compatibility, database migration safety and regression checks for every BeFood code change.
+alwaysApply: true
+---
+
+# BeFood Production Safety & Backward Compatibility
+
+## 1. অপরিবর্তনীয় নিয়ম
+
+BeFood একটি live production system। Django/DRF backend AWS-এ চলছে এবং বিদ্যমান customers, admin users, deliverymen, mobile ও web clients প্রতিদিন এটি ব্যবহার করেন।
+
+- প্রতিবার code লেখা, edit, refactor, bug fix, model/schema, migration, API, settings, dependency, cron বা deployment পরিবর্তনের আগে এই নিয়ম অনুসরণ করো।
+- নতুন feature-এর জন্য বিদ্যমান সঠিক business logic, user experience, data integrity, API compatibility অথবা service availability নষ্ট করা যাবে না।
+- প্রয়োজনের বাইরে refactor, unrelated behavior change বা dependency upgrade করো না। ব্যবহারকারীর প্রয়োজন অনুযায়ী সবচেয়ে ছোট নিরাপদ পরিবর্তন করো।
+- কোনো পরিবর্তন নিরাপদ কি না অনিশ্চিত হলে আগে প্রমাণ সংগ্রহ করো। breaking change, irreversible data change বা downtime-এর ঝুঁকি থাকলে থামো; কারণ, বিকল্প ও rollback plan জানিয়ে অনুমোদন নাও।
+
+## 2. পরিবর্তনের আগে Impact Analysis (বাধ্যতামূলক)
+
+- সংশ্লিষ্ট model, migration, service, serializer, validator, view, URL, permission, signal, task, cron, cache, settings, API consumer এবং tests খুঁজে বের করো।
+- পরিবর্তিত field/function/API-এর সব caller, read/write path, indirect dependency ও existing data assumptions যাচাই করো। Git diff ও বর্তমান migrations পর্যালোচনা করো; অন্যের অসমাপ্ত পরিবর্তন overwrite করো না।
+- Backend, Admin Panel, customer web app, Flutter customer app এবং deliveryman app-এর প্রাসঙ্গিক contract যাচাই করো। পুরোনো published mobile app version-ও production API ব্যবহার করতে পারে; শুধু latest client ধরে নিও না।
+- বড় বা cross-module পরিবর্তনে OpenSpec-এর proposal/design/specs/tasks-এ scope, affected modules, risks, compatibility, migration, deployment, rollback ও acceptance tests লিখে তারপর implement করো। ছোট bug fix-এর জন্য সংক্ষিপ্ত impact check যথেষ্ট।
+- প্রয়োজনীয় sibling repository বা production configuration দেখা সম্ভব না হলে কী যাচাই হয়নি তা স্পষ্ট করে জানাও; নিরাপদ বলে অনুমান করো না।
+
+## 3. Database ও Django Model Migration Safety
+
+- Existing tables, rows, public identifiers, foreign keys, unique constraints, historical records এবং data meaning অক্ষুণ্ণ রাখো।
+- Applied migration edit/delete/rename করো না; নতুন migration তৈরি করো। Migration history reset, fake migration, database flush, table truncate/drop বা blind bulk update করো না।
+- নতুন field/constraint/index যুক্ত হলে existing rows এবং পুরোনো application version-এর সঙ্গে compatibility পরীক্ষা করো। Required field যোগ করতে হলে সাধারণত nullable/additive schema → compatible code → batched backfill → validation → constraint (পৃথক ধাপে) অনুসরণ করো। অর্থপূর্ণ data default ছাড়া existing records-এ arbitrary value বসিও না।
+- Rename/remove/type change বা নতুন enum/constraint-এর ক্ষেত্রে expand-and-contract strategy ব্যবহার করো; পুরোনো ও নতুন code/schema rolling deployment-এ একসঙ্গে কাজ করতে হবে। Destructive contract phase আলাদা অনুমোদিত deployment-এ করো।
+- Backfill/migration repeat-safe, resumable ও batched রাখো; historical models ব্যবহার করো যেখানে Django migration-এর জন্য প্রয়োজন। Large table lock, long transaction, index build, disk growth ও query load মূল্যায়ন করো।
+- Migration-এর আগে local/test database-এ apply, upgrade from previous deployed migration, existing rows এবং rollback/recovery path যাচাই করো। Irreversible migration হলে তা document করো এবং আলাদা অনুমোদন নাও।
+- Production backup/PITR এবং restore readiness যাচাই ছাড়া data-changing migration অনুমোদনযোগ্য নয়। Backup থাকলেই downtime-free rollback নিশ্চিত এমন দাবি করো না।
+
+## 4. API ও Client Backward Compatibility
+
+- বিদ্যমান API path, HTTP method, authentication, permission, response field name/type/nullability, status code, error contract, pagination, filtering ও অর্থ অপরিবর্তিত রাখো, যদি না আলাদা অনুমোদিত change/versioning plan থাকে।
+- নতুন response fields additive রাখো; পুরোনো client যেন payload parse করতে পারে তা যাচাই করো। নতুন required request field, stricter validation বা modified defaults দিয়ে চালু integrations ভেঙো না।
+- Breaking change অপরিহার্য হলে versioned/parallel contract, compatibility period এবং staged rollout ব্যবহার করো। Existing mobile version update না করলেও তার সমর্থিত পুরোনো flow চালু থাকতে হবে।
+- JWT/Token authentication, authorization, RBAC, CORS, HTTPS, rate limits ও secret handling দুর্বল করে compatibility/test/deployment সমস্যার সমাধান করো না।
+- Server-ই authoritative validation ও business calculation করবে। Frontend-এ hardcoded threshold, mock success বা আলাদা contradictory formula ব্যবহার করো না।
+- API contract পরিবর্তন হলে OpenAPI, client types, documentation এবং relevant client tests আপডেট করো।
+
+## 5. BeFood Business Logic ও Transaction Integrity
+
+সংশ্লিষ্ট পরিবর্তনে অন্তত নিচের domain-গুলোর dependency যাচাই করো:
+
+- Customer registration/login/session, subscription duration/period, meal cycle ও published menu, meal on/off, cutoff time (Asia/Dhaka), meal-block ও kitchen demand, delivery history ও counts।
+- Wallet recharge/deduction, refunds, withdrawals, commission/cashback, minimum thresholds, delivery fees, payment approvals ও reports।
+- Test Meal/Guest Meal quotas, pricing, cancellation, order snapshots, notifications, support chat এবং scheduled jobs।
+
+কঠোর শর্ত:
+- Existing successful transactions, finalized/published pricing snapshots, historical orders, delivered history, subscription records এবং audit history অনিচ্ছাকৃতভাবে reprice/rewrite/delete করা যাবে না।
+- Monetary calculations-এ Decimal ও বিদ্যমান rounding/currency rules ব্যবহার করো; floating-point টাকা হিসাব নয়।
+- Financial state transitions, deductions, quota consumption ও order creation-এ যেখানে প্রযোজ্য atomic transaction, row locking, unique constraints এবং idempotency প্রয়োগ করো। Retry, concurrent request, duplicate webhook/cron run থেকে double charge/duplicate order প্রতিরোধ করো।
+- External side effects (push, email, task enqueue) committed transaction-এর সঙ্গে সামঞ্জস্যপূর্ণ রাখো। Failed operation-কে success দেখিও না।
+- Historical state বনাম current live eligibility আলাদা রাখো। কোনো global default পরিবর্তন existing customers-এর ওপর retroactively প্রয়োগ করার আগে স্পষ্ট requirement যাচাই করো।
+- Logging-এ token, credential, payment secret বা sensitive customer data প্রকাশ করো না।
+
+## 6. Performance ও Operational Safety
+
+- Queryset পরিবর্তনে N+1, unbounded scan, unnecessary queries এবং memory consumption পরীক্ষা করো। প্রয়োজনে index, pagination, batch processing ও prefetch/select_related ব্যবহার করো।
+- Cron/background task overlap, retries, deduplication, timezone, lock contention ও failure handling যাচাই করো; task যেন API responsiveness ক্ষতিগ্রস্ত না করে।
+- Cache, persistent storage, S3/media, environment variables, queue ও external service-এর contract পরিবর্তনে পুরোনো configuration-এর compatibility রাখো।
+- নতুন configuration-এর জন্য safe defaults ও startup validation রাখো; `.env`, cloud credentials, real customer data বা secrets commit করো না।
+
+## 7. Testing ও Pre-Deploy Gates (বাধ্যতামূলক)
+
+- Bug fix-এর জন্য reproducible regression test এবং feature-এর জন্য success/failure, boundary, existing data, permissions ও relevant concurrency/idempotency tests যোগ করো।
+- আগের behavior বজায় আছে কি না তা existing tests দিয়ে যাচাই করো। যতটা সম্ভব previous deployed API/client payload ও previous database schema থেকে upgrade tests করো।
+- Repository-এর project conventions অনুযায়ী Ruff/lint/format, Django system check, migration drift check, OpenAPI/schema validation এবং relevant unit/integration tests চালাও। যেখানে প্রযোজ্য commands:
+  - `ruff check .` এবং `ruff format --check .`
+  - `python manage.py check`
+  - `python manage.py makemigrations --check --dry-run`
+  - `python manage.py showmigrations --plan`
+  - `python manage.py migrate --plan` (শুধু অনুমোদিত local/test DB)
+  - `python manage.py test <affected_apps>` / project-approved test runner
+- Frontend/Flutter/API পরিবর্তন প্রাসঙ্গিক হলে সংশ্লিষ্ট lint, typecheck/analyze, build ও tests চালাও। শুধু test database, fixtures ও sandbox payment/notification services ব্যবহার করো।
+- Production release-এর আগে full configured CI checks ও regression suite সফল হতে হবে। কোনো required check fail/skip/unverified হলে production-ready দাবি করো না; কারণ এবং remaining steps রিপোর্ট করো।
+- Tests, lint, CI, SSL, permissions বা validation disable/relax করে pass করানো নিষিদ্ধ। Tests বদলে ভুল behavior-কে expected বানানো যাবে না।
+
+## 8. AWS Production Deployment & Rollback
+
+- Code implementation-এর অনুমতি মানেই production DB পরিবর্তন, migration execution, deploy, push/merge বা live AWS configuration পরিবর্তনের অনুমতি নয়। স্পষ্ট অনুমোদন ছাড়া এসব action করো না।
+- Deploy পরিকল্পনায় পুরোনো/new code ও schema compatibility, migration ordering, staging verification, backup, readiness/health checks, smoke tests ও rollback strategy রাখো।
+- নতুন build/release ব্যর্থ হলে traffic পূর্বের healthy release-এ রাখার ব্যবস্থা যাচাই করো। নতুন artifact/health checks সফল হওয়ার আগে current healthy release সরিও না।
+- Migration apply হওয়ার পর পুরোনো code এখনও compatible কি না যাচাই করো; incompatible schema-তে অন্ধভাবে code rollback করো না। Data loss বা restore-জনিত accepted writes হারানোর ঝুঁকি থাকলে rollback থামিয়ে অনুমোদিত recovery plan অনুসরণ করো।
+- Deploy হলে API/auth, critical wallet/subscription/order paths, logs, 5xx rate, latency, DB locks ও task errors পর্যবেক্ষণ করো; production smoke tests-এ অনুমোদন ছাড়া real payment, push broadcast বা customer data mutation করো না।
+
+## 9. কাজ শেষে বাধ্যতামূলক রিপোর্ট
+
+সংক্ষেপে উল্লেখ করো:
+1. কী পরিবর্তন হয়েছে ও কোন files/modules প্রভাবিত হয়েছে।
+2. আগের business logic, existing user data ও পুরোনো clients কীভাবে সুরক্ষিত রাখা হয়েছে।
+3. Database migration প্রয়োজন কি না; প্রয়োজন হলে upgrade/backfill/rollback পরিকল্পনা।
+4. কোন tests/checks চালানো হয়েছে এবং তাদের প্রকৃত ফলাফল (PASS/FAIL/NOT RUN)।
+5. Remaining risks, manual QA, deployment prerequisites ও প্রয়োজনীয় approval।
+
+**Never claim a change is production-safe solely because code compiles or tests pass. Evidence, backward compatibility and verified rollout safety are mandatory.**
