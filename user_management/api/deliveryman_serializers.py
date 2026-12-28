@@ -59,6 +59,15 @@ class DeliverymanResendVerificationSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
 
+class DeliverymanAccountDeletionSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate_password(self, value):
+        if not self.context['request'].user.check_password(value):
+            raise serializers.ValidationError('Incorrect password.')
+        return value
+
+
 class DeliverymanCurrentUserSerializer(serializers.Serializer):
     user = serializers.SerializerMethodField()
     groups = serializers.SerializerMethodField()

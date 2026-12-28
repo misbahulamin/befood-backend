@@ -13,6 +13,7 @@ from user_management.api.deliveryman_serializers import (
     AdminDeliverymanListSerializer,
     AdminDeliverymanRejectSerializer,
     AdminDeliverymanVerifiedStatusSerializer,
+    DeliverymanAccountDeletionSerializer,
     DeliverymanCurrentUserSerializer,
     DeliverymanLoginSerializer,
     DeliverymanRegistrationSerializer,
@@ -28,6 +29,7 @@ from user_management.services.deliveryman_auth import (
     reject_deliveryman,
     set_deliveryman_verified,
 )
+from user_management.services.deliveryman_deletion import delete_deliveryman_account
 from user_management.services.deliveryman_email import (
     mark_deliveryman_email_verified,
     send_deliveryman_activation_email,
@@ -137,6 +139,22 @@ class DeliverymanCurrentUserView(APIView):
     def get(self, request):
         serializer = DeliverymanCurrentUserSerializer(request.user)
         return Response(serializer.data)
+
+
+class DeliverymanAccountDeletionView(APIView):
+    permission_classes = [IsVerifiedDeliveryman]
+
+    @extend_schema(
+        tags=['Delivery Man Auth'],
+        request=DeliverymanAccountDeletionSerializer,
+        responses={204: OpenApiResponse(description='Account deleted')},
+        description='Permanently delete the current Delivery Man account. The password confirms the request.',
+    )
+    def post(self, request):
+        serializer = DeliverymanAccountDeletionSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        delete_deliveryman_account(request.user.rider_profile)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AdminDeliverymanPagination(PageNumberPagination):

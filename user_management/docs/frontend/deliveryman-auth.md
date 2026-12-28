@@ -200,6 +200,22 @@ Sends approval email; rider can login afterward.
 
 ---
 
+## Delete account (Delivery Man)
+
+`POST /user_management/deliveryman/me/delete/` with the auth token.
+
+```json
+{ "password": "current password" }
+```
+
+- `204`: the account is deleted and the token no longer works. Clear the local session.
+- `400` with a `password` field error: the password is wrong. Nothing changed.
+
+It cannot be undone. Name, email, phone, address, licence and location are erased, and the zone is unassigned.
+Delivery history stays without personal data. The same email can register again. Admins get an email.
+
+---
+
 ## UI state checklist
 
 | State | Delivery Man UI | Admin UI |
