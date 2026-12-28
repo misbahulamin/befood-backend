@@ -13,7 +13,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -65,19 +65,19 @@ class SlotFinalPriceServiceTests(TestCase):
             meal_period=MealCategory.MealPeriod.BOTH,
             meal_thumbnail=make_test_image('premium.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='Chicken',
             cost_per_customer=Decimal('20.00'),
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice',
             cost_per_customer=Decimal('8.00'),
         )
-        self.dal = Ingredient.objects.create(
+        self.dal = Item.objects.create(
             name='Dal',
             cost_per_customer=Decimal('3.00'),
         )
-        self.alu = Ingredient.objects.create(
+        self.alu = Item.objects.create(
             name='Alu Vorta',
             cost_per_customer=Decimal('4.00'),
         )

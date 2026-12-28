@@ -57,7 +57,7 @@ class InventoryItem(PublicIdMixin, TimeStampedModel):
         validators=[MinValueValidator(Decimal('0'))],
     )
     linked_ingredient = models.ForeignKey(
-        'meals.Ingredient',
+        'meals.Item',
         on_delete=models.SET_NULL,
         null=True,
         blank=True,

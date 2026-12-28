@@ -106,7 +106,7 @@ class PackageContribution:
 
 
 @dataclass
-class IngredientQty:
+class ItemQty:
     ingredient_id: int
     ingredient_public_id: str
     name: str
@@ -389,7 +389,7 @@ def _quantize_kg(value: Decimal) -> Decimal:
 
 def get_ingredient_requirements(
     demand: DemandResult,
-) -> tuple[list[IngredientQty], bool]:
+) -> tuple[list[ItemQty], bool]:
     """
     Build aggregated ingredient quantities for the demand slot.
 
@@ -451,14 +451,14 @@ def get_ingredient_requirements(
             else:
                 entry['seen_without_qty'] = True
 
-    results: list[IngredientQty] = []
+    results: list[ItemQty] = []
     for entry in aggregates.values():
         ingredient = entry['ingredient']
         available = bool(entry['quantity_available'])
         quantity = _quantize_kg(entry['total_kg']) if available else None
         contributions: list[PackageContribution] = entry['contributions']
         results.append(
-            IngredientQty(
+            ItemQty(
                 ingredient_id=ingredient.pk,
                 ingredient_public_id=str(ingredient.public_id),
                 name=ingredient.name,
@@ -497,7 +497,7 @@ def demand_to_dict(demand: DemandResult) -> dict[str, Any]:
 
 
 def ingredient_qty_to_dict(
-    row: IngredientQty,
+    row: ItemQty,
     *,
     include_contributions: bool = True,
 ) -> dict[str, Any]:
@@ -1106,7 +1106,7 @@ def build_kitchen_exclusion_details(
     }
 
 
-def _freeze_ingredients(ingredients: list[IngredientQty]) -> list[dict[str, Any]]:
+def _freeze_ingredients(ingredients: list[ItemQty]) -> list[dict[str, Any]]:
     # History snapshots keep the lean quantity shape (omit contribution fields in v1).
     return [
         ingredient_qty_to_dict(row, include_contributions=False) for row in ingredients
@@ -1143,7 +1143,7 @@ def upsert_demand_snapshots_for_slot(
     )
     snapshots: list[MealDemandSnapshot] = []
 
-    # Ingredients are computed for the whole slot; freeze the same aggregated list
+    # Items are computed for the whole slot; freeze the same aggregated list
     # on each package row for analysis, plus package-scoped counts.
     all_ingredients, _incomplete = get_ingredient_requirements(demand)
 

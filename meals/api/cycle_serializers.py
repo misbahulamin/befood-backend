@@ -3,18 +3,18 @@ from decimal import Decimal
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from meals.models import Ingredient, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
+from meals.models import Item, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
 from meals.services.cycle_calculations import (
     ingredient_has_resolvable_cost,
     resolved_kg_cost_per_customer,
 )
 
 
-class IngredientSerializer(serializers.ModelSerializer):
+class ItemSerializer(serializers.ModelSerializer):
     resolved_cost_per_customer = serializers.SerializerMethodField()
 
     class Meta:
-        model = Ingredient
+        model = Item
         fields = (
             'id',
             'public_id',
@@ -188,12 +188,12 @@ class MealCyclePlanLineSerializer(serializers.ModelSerializer):
                 {'plan': 'Finalized plans cannot be edited. Reopen the plan first.'}
             )
         if ingredient is not None and not ingredient.is_active and self.instance is None:
-            raise serializers.ValidationError({'ingredient': 'Ingredient must be active.'})
+            raise serializers.ValidationError({'ingredient': 'Item must be active.'})
         if ingredient is not None and not ingredient_has_resolvable_cost(ingredient):
             raise serializers.ValidationError(
                 {
                     'ingredient': (
-                        f'Ingredient "{ingredient.name}" has no resolvable cost. '
+                        f'Item "{ingredient.name}" has no resolvable cost. '
                         'Provide kg pricing (price_per_kg and customers_per_kg) '
                         'or a flat cost_per_customer before using it on a plan.'
                     )
@@ -205,13 +205,13 @@ class MealCyclePlanLineSerializer(serializers.ModelSerializer):
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
                 raise serializers.ValidationError(
-                    {'ingredient': 'This ingredient is already on the selected plan.'}
+                    {'ingredient': 'This item is already on the selected plan.'}
                 )
         return attrs
 
 
 class MealCyclePlanLineBulkItemSerializer(serializers.Serializer):
-    ingredient = serializers.PrimaryKeyRelatedField(queryset=Ingredient.objects.all())
+    ingredient = serializers.PrimaryKeyRelatedField(queryset=Item.objects.all())
     servings_count = serializers.IntegerField(min_value=0)
     product_role = serializers.ChoiceField(choices=MealCyclePlanLine.ProductRole.choices)
 
@@ -390,13 +390,13 @@ class MealCyclePlanCostPreviewSerializer(serializers.Serializer):
     ingredient_public_ids = serializers.ListField(
         child=serializers.UUIDField(),
         allow_empty=False,
-        help_text='Ingredient public_ids selected for one-meal cost preview.',
+        help_text='Item public_ids selected for one-meal cost preview.',
     )
 
     def validate_ingredient_public_ids(self, value):
         if len(value) != len(set(value)):
             raise serializers.ValidationError('Duplicate ingredient_public_ids are not allowed.')
-        ingredients = list(Ingredient.objects.filter(public_id__in=value))
+        ingredients = list(Item.objects.filter(public_id__in=value))
         found = {ingredient.public_id for ingredient in ingredients}
         missing = [str(item) for item in value if item not in found]
         if missing:

@@ -12,7 +12,7 @@ from django.test import TestCase, override_settings
 from PIL import Image
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -83,7 +83,7 @@ class LowBalanceRechargeCutoffSkipTests(TestCase):
             meal_period=MealCategory.MealPeriod.BOTH,
             is_active=True,
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Resume Rice',
             price_per_kg=Decimal('80.00'),
             customers_per_kg=Decimal('5.00'),

@@ -31,7 +31,7 @@ def compute_slot_final_price(
         raise ValidationError(
             {
                 'publish': (
-                    f'Slot {slot.service_date.isoformat()} {slot.meal_period} has no ingredients.'
+                    f'Slot {slot.service_date.isoformat()} {slot.meal_period} has no items.'
                 )
             }
         )

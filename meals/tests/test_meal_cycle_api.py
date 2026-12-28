@@ -10,7 +10,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
-from meals.models import Ingredient, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
+from meals.models import Item, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
 from meals.tests.helpers import ensure_operational_cost_month
 from user_management.models import AdminProfile, CustomerProfile
 
@@ -61,17 +61,17 @@ class MealCycleAPITestCase(APITestCase):
             meal_type='monthly',
             meal_thumbnail=make_test_image('monthly.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='Chicken',
             price_per_kg=Decimal('130.00'),
             customers_per_kg=Decimal('10.00'),
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice',
             price_per_kg=Decimal('70.00'),
             customers_per_kg=Decimal('7.00'),
         )
-        self.vegetables = Ingredient.objects.create(
+        self.vegetables = Item.objects.create(
             name='Vegetables',
             cost_per_customer=Decimal('6.00'),
         )
@@ -99,7 +99,7 @@ class MealCycleAPITestCase(APITestCase):
         )
         return cycle, plan
 
-    # --- Ingredients ---
+    # --- Items ---
 
     def test_admin_can_create_kg_ingredient(self):
         self._auth_admin()
@@ -274,7 +274,7 @@ class MealCycleAPITestCase(APITestCase):
 
     def test_plan_line_rejects_unpriced_ingredient(self):
         self._auth_admin()
-        unpriced = Ingredient.objects.create(name='Unpriced Herb')
+        unpriced = Item.objects.create(name='Unpriced Herb')
         _, plan = self._create_april_plan()
         response = self.client.post(
             self.lines_url,
@@ -317,7 +317,7 @@ class MealCycleAPITestCase(APITestCase):
 
     def test_bulk_replace_rejects_unpriced_ingredient(self):
         self._auth_admin()
-        unpriced = Ingredient.objects.create(name='Unpriced Oil')
+        unpriced = Item.objects.create(name='Unpriced Oil')
         _, plan = self._create_april_plan()
         replace_url = reverse('meals:cycle-plans-replace-lines', kwargs={'public_id': plan.public_id})
         response = self.client.put(
@@ -338,7 +338,7 @@ class MealCycleAPITestCase(APITestCase):
 
     def test_summary_and_finalize_reject_unpriced_line_ingredient(self):
         self._auth_admin()
-        unpriced = Ingredient.objects.create(name='Ghost Cost')
+        unpriced = Item.objects.create(name='Ghost Cost')
         _, plan = self._create_april_plan()
         MealCyclePlanLine.objects.create(
             plan=plan,
@@ -587,7 +587,7 @@ class MealCycleAPITestCase(APITestCase):
 
     def test_hidden_ingredient_costs_but_omitted_from_public_menu(self):
         self._auth_admin()
-        masala = Ingredient.objects.create(
+        masala = Item.objects.create(
             name='Masala Cost',
             cost_per_customer=Decimal('2.00'),
             is_customer_visible=False,
@@ -620,7 +620,7 @@ class MealCycleAPITestCase(APITestCase):
 
     def test_summary_product_cost_uses_additive_line_formula(self):
         self._auth_admin()
-        both = Ingredient.objects.create(
+        both = Item.objects.create(
             name='Additive Chicken',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),

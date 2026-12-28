@@ -1,7 +1,7 @@
 import django_filters
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -21,13 +21,13 @@ class MealCategoryFilter(django_filters.FilterSet):
         fields = ['is_active', 'meal_type', 'search']
 
 
-class IngredientFilter(django_filters.FilterSet):
+class ItemFilter(django_filters.FilterSet):
     is_active = django_filters.BooleanFilter()
     is_customer_visible = django_filters.BooleanFilter()
     search = django_filters.CharFilter(field_name='name', lookup_expr='icontains')
 
     class Meta:
-        model = Ingredient
+        model = Item
         fields = ['is_active', 'is_customer_visible', 'search']
 
 

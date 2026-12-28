@@ -14,7 +14,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -89,17 +89,17 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
             meal_type='monthly',
             meal_thumbnail=make_test_image('student.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='Chicken',
             price_per_kg=Decimal('130.00'),
             customers_per_kg=Decimal('10.00'),
         )
-        self.beef = Ingredient.objects.create(
+        self.beef = Item.objects.create(
             name='Beef',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice',
             price_per_kg=Decimal('70.00'),
             customers_per_kg=Decimal('7.00'),
@@ -596,7 +596,7 @@ class MonthlyMenuScheduleAPITestCase(APITestCase):
         self.assertFalse(chicken_quota['over_quota'])
 
     def test_ingredient_removed_from_plan_clears_schedule_usage(self):
-        egg = Ingredient.objects.create(
+        egg = Item.objects.create(
             name='Regular Egg Fry',
             price_per_kg=Decimal('100.00'),
             customers_per_kg=Decimal('10.00'),
@@ -1160,11 +1160,11 @@ class MenuSyncServiceTestCase(APITestCase):
             meal_type='monthly',
             meal_thumbnail=make_test_image('s.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='ChickenSync',
             cost_per_customer=Decimal('10.00'),
         )
-        self.beef = Ingredient.objects.create(
+        self.beef = Item.objects.create(
             name='BeefSync',
             cost_per_customer=Decimal('12.00'),
         )

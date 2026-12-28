@@ -10,7 +10,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -50,17 +50,17 @@ class PublicPackageMenuAPITestCase(APITestCase):
             meal_period='both',
             meal_thumbnail=make_test_image('premium.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='Chicken',
             price_per_kg=Decimal('130.00'),
             customers_per_kg=Decimal('10.00'),
         )
-        self.beef = Ingredient.objects.create(
+        self.beef = Item.objects.create(
             name='Beef',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice',
             price_per_kg=Decimal('70.00'),
             customers_per_kg=Decimal('7.00'),

@@ -13,7 +13,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     InstantMealSettings,
     MealCategory,
     MealCycle,
@@ -65,11 +65,11 @@ class PublishedMenuDualPricingTests(TestCase):
             meal_period=MealCategory.MealPeriod.BOTH,
             meal_thumbnail=make_test_image('fish.jpg'),
         )
-        self.fish = Ingredient.objects.create(
+        self.fish = Item.objects.create(
             name='Fish',
             cost_per_customer=Decimal('48.15'),
         )
-        self.side = Ingredient.objects.create(
+        self.side = Item.objects.create(
             name='Side',
             cost_per_customer=Decimal('0.00'),
         )
@@ -314,7 +314,7 @@ class PublishedMenuDualPricingAPITests(APITestCase):
             meal_period=MealCategory.MealPeriod.BOTH,
             meal_thumbnail=make_test_image('api-fish.jpg'),
         )
-        self.fish = Ingredient.objects.create(
+        self.fish = Item.objects.create(
             name='API Fish',
             cost_per_customer=Decimal('48.15'),
         )

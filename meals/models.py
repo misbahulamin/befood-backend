@@ -80,7 +80,14 @@ class MealCategory(models.Model):
         return 'priced' if self.total_price is not None else 'unpriced'
 
 
-class Ingredient(PublicIdMixin, models.Model):
+class Item(PublicIdMixin, models.Model):
+    """
+    A dish on the menu, such as khichuri or fish. Not what a dish is cooked with.
+
+    Named ``Ingredient`` until 2026-12-28. The table, the ``ingredient`` foreign keys and the
+    ``ingredient*`` API fields keep the old name, so live data and installed apps are unaffected.
+    """
+
     name = models.CharField(max_length=255, unique=True)
     price_per_kg = models.DecimalField(
         max_digits=10,
@@ -105,20 +112,21 @@ class Ingredient(PublicIdMixin, models.Model):
         help_text=(
             'Optional per-serving cooking cost for one customer or one piece. '
             'Leave empty when unknown. Ignored when kg pricing is complete. '
-            'Required before the ingredient is used on a meal-cycle plan.'
+            'Required before the item is used on a meal-cycle plan.'
         ),
     )
     pieces_per_kg = models.PositiveIntegerField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     is_customer_visible = models.BooleanField(
         default=True,
-        help_text='When false, ingredient is used for costing/admin schedules but omitted from customer menus.',
+        help_text='When false, item is used for costing/admin schedules but omitted from customer menus.',
     )
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        db_table = 'meals_ingredient'
         ordering = ['name']
 
     def __str__(self):
@@ -236,14 +244,14 @@ class MealCyclePlanLine(PublicIdMixin, models.Model):
         related_name='lines',
     )
     ingredient = models.ForeignKey(
-        Ingredient,
+        Item,
         on_delete=models.PROTECT,
         related_name='cycle_plan_lines',
     )
     product_role = models.CharField(
         max_length=20,
         choices=ProductRole.choices,
-        help_text='Serving role for this ingredient within this meal package cycle plan.',
+        help_text='Serving role for this item within this meal package cycle plan.',
     )
     servings_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -359,7 +367,7 @@ class MonthlyMenuSlotItem(models.Model):
         related_name='items',
     )
     ingredient = models.ForeignKey(
-        Ingredient,
+        Item,
         on_delete=models.PROTECT,
         related_name='menu_slot_items',
     )
@@ -485,7 +493,7 @@ class InstantMealSettings(models.Model):
         decimal_places=2,
         default=Decimal('50.00'),
         validators=[MinValueValidator(Decimal('0')), MaxValueValidator(Decimal('1000'))],
-        help_text='Profit percent applied to Instant Meal ingredient cost only.',
+        help_text='Profit percent applied to Instant Meal item cost only.',
     )
     duration_days = models.PositiveSmallIntegerField(
         default=7,

@@ -11,7 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCyclePlan,
     MonthlyMenuSchedule,
     MonthlyMenuSlot,
@@ -98,7 +98,7 @@ def build_quota_summary(schedule: MonthlyMenuSchedule) -> list[dict]:
     ingredient_ids = set(quotas.keys()) | set(usage_total.keys())
     ingredients = {
         ing.id: ing
-        for ing in Ingredient.objects.filter(id__in=ingredient_ids).only('id', 'name')
+        for ing in Item.objects.filter(id__in=ingredient_ids).only('id', 'name')
     }
 
     summary = []
@@ -271,7 +271,7 @@ def _validate_assignment_matrix(
     }
     quotas = _plan_quota_map(plan)
     if not quotas:
-        raise ValidationError({'assignments': 'Linked cycle plan has no ingredient lines.'})
+        raise ValidationError({'assignments': 'Linked cycle plan has no item lines.'})
 
     package_period = package_meal_period_for_plan(plan)
     allowed_periods = set(periods_for_meal_period(package_period))
@@ -309,7 +309,7 @@ def _validate_assignment_matrix(
             raise ValidationError(
                 {
                     'ingredient_ids': (
-                        f'Duplicate ingredients on {service_date.isoformat()} {meal_period}.'
+                        f'Duplicate items on {service_date.isoformat()} {meal_period}.'
                     )
                 }
             )
@@ -330,7 +330,7 @@ def _validate_assignment_matrix(
         raise ValidationError(
             {
                 'ingredient_ids': (
-                    f'Ingredients not on the linked cycle plan: {sorted(unknown)}.'
+                    f'Items not on the linked cycle plan: {sorted(unknown)}.'
                 )
             }
         )
@@ -358,7 +358,7 @@ def _validate_assignment_matrix(
             raise ValidationError(
                 {
                     'quota': (
-                        f'Ingredient {iid} used {used} times but plan allows {planned} '
+                        f'Item {iid} used {used} times but plan allows {planned} '
                         f'(remaining would be {planned - used}).'
                     )
                 }
@@ -550,7 +550,7 @@ def publish_schedule(schedule: MonthlyMenuSchedule) -> MonthlyMenuSchedule:
             {
                 'publish': (
                     'Every required date and meal period for this package must have '
-                    'exactly one main ingredient.'
+                    'exactly one main item.'
                 ),
                 'incomplete_slots': incomplete,
             }
