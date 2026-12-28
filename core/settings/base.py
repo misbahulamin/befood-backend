@@ -403,6 +403,7 @@ CORS_ALLOW_HEADERS = [
     'idempotency-key',
     'x-client-type',
     'x-guest-session-id',
+    'x-registration-source',
 ]
 
 
