@@ -138,15 +138,6 @@ def issue_phone_otp(raw_phone: str) -> PhoneOtpIssueResult:
     return PhoneOtpIssueResult(status=PhoneOtpIssueStatus.ISSUED, phone=phone, record=record)
 
 
-def _load_candidate(phone: str) -> PhoneAuthOTP | None:
-    return (
-        PhoneAuthOTP.objects.filter(phone=phone, consumed_at__isnull=True)
-        .order_by('-created_at')
-        .first()
-    )
-
-
-@transaction.atomic
 def verify_phone_otp(
     raw_phone: str,
     code: str,
@@ -185,8 +176,29 @@ def verify_phone_otp(
     except PhoneNormalizationError as exc:
         raise PhoneOtpError(str(exc.detail[0] if isinstance(exc.detail, list) else exc.detail)) from exc
 
-    normalized_code = (code or '').strip()
-    _consume_valid_otp(phone, normalized_code)
+    otp_record = _verify_otp_code(phone, code)
+    with transaction.atomic():
+        _mark_otp_consumed(otp_record)
+        return _login_or_create_phone_customer(
+            phone,
+            device_token=device_token,
+            platform=platform,
+            user_agent=user_agent,
+            referral_code=referral_code,
+            client_type=client_type,
+        )
+
+
+def _login_or_create_phone_customer(
+    phone: str,
+    *,
+    device_token: str | None,
+    platform: str | None,
+    user_agent: str,
+    referral_code: str | None,
+    client_type: str | None,
+) -> dict:
+    """Finish anonymous phone auth after the OTP was accepted (runs in the caller's transaction)."""
     now = timezone.now()
 
     from user_management.services.identity_resolve import find_customer_by_phone
@@ -243,28 +255,47 @@ def verify_phone_otp(
     return response
 
 
-def _consume_valid_otp(phone: str, normalized_code: str) -> None:
-    """Validate and consume an OTP for ``phone`` or raise PhoneOtpError."""
-    record = _load_candidate(phone)
-    if record is None:
+def _verify_otp_code(phone: str, code: str) -> PhoneAuthOTP:
+    """
+    Check the latest OTP for ``phone`` without consuming it, or raise PhoneOtpError.
+
+    Runs in its own durable transaction with a row lock, so call it outside
+    ``transaction.atomic()``.
+    """
+    normalized = (code or '').strip()
+    error = None
+    with transaction.atomic(durable=True):
+        record = (
+            PhoneAuthOTP.objects.select_for_update()
+            .filter(phone=phone, consumed_at__isnull=True)
+            .order_by('-created_at')
+            .first()
+        )
+        if record is None:
+            error = OTP_INVALID_MESSAGE
+        elif record.expires_at <= timezone.now():
+            error = OTP_EXPIRED_MESSAGE
+        elif record.attempt_count >= record.max_attempts:
+            error = OTP_INVALID_MESSAGE
+        elif not codes_match(normalized, record.code_hash):
+            record.attempt_count += 1
+            record.save(update_fields=['attempt_count'])
+            error = OTP_INVALID_MESSAGE
+    if error is not None:
+        raise PhoneOtpError(error)
+    return record
+
+
+def _mark_otp_consumed(record: PhoneAuthOTP) -> None:
+    """Consume a verified OTP exactly once; safe inside the caller's transaction."""
+    consumed = PhoneAuthOTP.objects.filter(
+        pk=record.pk,
+        consumed_at__isnull=True,
+    ).update(consumed_at=timezone.now())
+    if not consumed:
         raise PhoneOtpError(OTP_INVALID_MESSAGE)
 
-    now = timezone.now()
-    if record.expires_at <= now:
-        raise PhoneOtpError(OTP_EXPIRED_MESSAGE)
 
-    if record.attempt_count >= record.max_attempts:
-        raise PhoneOtpError(OTP_INVALID_MESSAGE)
-
-    if not codes_match(normalized_code, record.code_hash):
-        PhoneAuthOTP.objects.filter(pk=record.pk).update(attempt_count=record.attempt_count + 1)
-        raise PhoneOtpError(OTP_INVALID_MESSAGE)
-
-    record.consumed_at = now
-    record.save(update_fields=['consumed_at'])
-
-
-@transaction.atomic
 def bind_phone_otp_to_user(
     user,
     raw_phone: str,
@@ -288,7 +319,6 @@ def bind_phone_otp_to_user(
         raise PhoneOtpError(str(exc.detail[0] if isinstance(exc.detail, list) else exc.detail)) from exc
 
     profile = user.customer_profile
-    now = timezone.now()
 
     owner = (
         CustomerProfile.objects.select_related('user')
@@ -307,19 +337,19 @@ def bind_phone_otp_to_user(
             user_agent=user_agent,
         )
 
-    _consume_valid_otp(phone, (code or '').strip())
-
-    profile.phone = phone
-    profile.is_phone_verified = True
-    profile.phone_verified_at = now
-    profile.save(
-        update_fields=['phone', 'is_phone_verified', 'phone_verified_at', 'updated_at']
-    )
-
-    return build_customer_auth_response(
-        user,
-        auth_provider='phone',
-        device_token=device_token,
-        platform=platform,
-        user_agent=user_agent,
-    )
+    otp_record = _verify_otp_code(phone, code)
+    with transaction.atomic():
+        _mark_otp_consumed(otp_record)
+        profile.phone = phone
+        profile.is_phone_verified = True
+        profile.phone_verified_at = timezone.now()
+        profile.save(
+            update_fields=['phone', 'is_phone_verified', 'phone_verified_at', 'updated_at']
+        )
+        return build_customer_auth_response(
+            user,
+            auth_provider='phone',
+            device_token=device_token,
+            platform=platform,
+            user_agent=user_agent,
+        )

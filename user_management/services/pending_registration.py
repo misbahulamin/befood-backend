@@ -239,21 +239,30 @@ def issue_pending_otp(
 
 
 def verify_pending_otp(pending: PendingCustomerRegistration, code: str) -> None:
-    normalized = (code or '').strip()
-    if not pending.otp_code_hash or pending.otp_expires_at is None:
-        raise AuthOTPError(EMAIL_OTP_INVALID_MESSAGE)
+    """
+    Check the OTP of a pending registration.
 
-    now = timezone.now()
-    if pending.is_expired:
-        raise AuthOTPError(EMAIL_OTP_INVALID_MESSAGE)
-    if pending.otp_expires_at <= now:
-        raise AuthOTPError(OTP_EXPIRED_MESSAGE)
-    if pending.otp_attempt_count >= pending.otp_max_attempts:
-        raise AuthOTPError(EMAIL_OTP_INVALID_MESSAGE)
-    if not codes_match(normalized, pending.otp_code_hash):
-        pending.otp_attempt_count += 1
-        pending.save(update_fields=['otp_attempt_count', 'updated_at'])
-        raise AuthOTPError(EMAIL_OTP_INVALID_MESSAGE)
+    Runs in its own durable transaction with a row lock, so call it outside
+    ``transaction.atomic()``.
+    """
+    normalized = (code or '').strip()
+    error = None
+    with transaction.atomic(durable=True):
+        locked = PendingCustomerRegistration.objects.select_for_update().filter(pk=pending.pk).first()
+        if locked is None or not locked.otp_code_hash or locked.otp_expires_at is None:
+            error = EMAIL_OTP_INVALID_MESSAGE
+        elif locked.is_expired:
+            error = EMAIL_OTP_INVALID_MESSAGE
+        elif locked.otp_expires_at <= timezone.now():
+            error = OTP_EXPIRED_MESSAGE
+        elif locked.otp_attempt_count >= locked.otp_max_attempts:
+            error = EMAIL_OTP_INVALID_MESSAGE
+        elif not codes_match(normalized, locked.otp_code_hash):
+            locked.otp_attempt_count += 1
+            locked.save(update_fields=['otp_attempt_count', 'updated_at'])
+            error = EMAIL_OTP_INVALID_MESSAGE
+    if error is not None:
+        raise AuthOTPError(error)
 
 
 def encode_pending_uid(pending: PendingCustomerRegistration) -> str:
