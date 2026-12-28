@@ -152,6 +152,21 @@ class AdminChurnAPITests(APITestCase):
         self.assertIn('text/csv', response['Content-Type'])
         self.assertIn('attachment', response['Content-Disposition'])
         self.assertIn('price_too_high', response.content.decode())
+        explicit = self.client.get(
+            self.list_url, {'format': 'csv'}, HTTP_ACCEPT='text/csv'
+        )
+        self.assertEqual(explicit.status_code, status.HTTP_200_OK)
+        self.assertIn('text/csv', explicit['Content-Type'])
+
+    def test_churn_csv_requires_admin(self):
+        response = self.client.get(
+            self.list_url, {'format': 'csv'}, HTTP_ACCEPT='text/csv'
+        )
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+        self.assertNotIn('Content-Disposition', response)
 
     def test_churn_customers_requires_admin(self):
         response = self.client.get(self.list_url)

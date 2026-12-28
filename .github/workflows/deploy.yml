@@ -5,18 +5,78 @@ on:
     branches:
       - main
 
-  # GitHub Actions থেকে manually deploy করার option
-  workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: befood-production-deploy
-  cancel-in-progress: false
+  group: befood-production-deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ruff==0.11.12
+      - run: ruff check --select E9,F63,F7,F82 --exclude migrations .
+      - name: Verify managed cron scripts
+        run: |
+          for script in scripts/cron/*.sh; do bash -n "$script"; done
+          test -x scripts/cron/install_managed_cron.sh
+          test -x scripts/cron/run_auto_deliver.sh
+          test -x scripts/cron/run_auto_skip_low_balance_meals.sh
+          test -x scripts/cron/run_cancel_long_meal_block_subscriptions.sh
+          test -x scripts/cron/run_ensure_subscription_deliveries.sh
+          test -x scripts/cron/run_monthly_delivery_fee_billing.sh
+          test -x scripts/cron/run_support_auto_replies.sh
+          test -x scripts/cron/run_unassigned_delivery_digest.sh
+          test -x scripts/cron/run_wallet_threshold_check.sh
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DJANGO_ENV: local
+      DJANGO_SETTINGS_MODULE: core.settings.ci
+      SECRET_KEY: isolated-ci-only
+      USE_S3_MEDIA: 'false'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: befood_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate --noinput
+      - run: python manage.py migrate --check
+      - run: python manage.py collectstatic --noinput
+      - run: |
+          set -eo pipefail
+          python manage.py test --noinput 2>&1 | tee /tmp/tests.log
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' /tmp/tests.log
   deploy:
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     name: Deploy to AWS EC2
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,7 +111,7 @@ jobs:
             -o IdentitiesOnly=yes \
             -o ServerAliveInterval=30 \
             -o ServerAliveCountMax=3 \
-            "$EC2_USER@$EC2_HOST" 'bash -se' << 'EOF'
+            "$EC2_USER@$EC2_HOST" "bash -se -- $GITHUB_SHA" << 'EOF'
 
             set -Eeuo pipefail
 
@@ -71,30 +131,47 @@ jobs:
 
 
             # ----------------------------------
-            # Update source code (deterministic sync)
-            # Always match origin/main. Discard local edits to tracked
-            # files (e.g. dirty cron scripts) so deploy never fails on
-            # "local changes would be overwritten by merge".
-            # Untracked files (.env, logs, sockets) are not removed.
+            # Update source code only to the exact revision validated by CI.
+            # Preserve tracked local edits and production configuration.
             # ----------------------------------
-            echo "2. Syncing working tree to origin/main..."
+            echo "2. Checking production working tree..."
+            # Old releases tracked the managed cron scripts as non-executable,
+            # while the installer chmods them. Accept only that known mode drift.
+            if ! git diff --cached --quiet || ! git -c core.fileMode=false diff --quiet; then
+              echo "ERROR: Production has staged changes or real content changes; preserving them."
+              git status --short --untracked-files=no
+              exit 1
+            fi
+
+            while IFS= read -r -d '' changed; do
+              case "$changed" in
+                scripts/cron/install_managed_cron.sh|scripts/cron/run_auto_deliver.sh|scripts/cron/run_auto_skip_low_balance_meals.sh|scripts/cron/run_cancel_long_meal_block_subscriptions.sh|scripts/cron/run_ensure_subscription_deliveries.sh|scripts/cron/run_monthly_delivery_fee_billing.sh|scripts/cron/run_support_auto_replies.sh|scripts/cron/run_unassigned_delivery_digest.sh|scripts/cron/run_wallet_threshold_check.sh)
+                  if [ ! -x "$changed" ]; then
+                    echo "ERROR: Unexpected non-executable cron script: $changed"
+                    exit 1
+                  fi
+                  ;;
+                *)
+                  echo "ERROR: Unexpected file mode change: $changed"
+                  exit 1
+                  ;;
+              esac
+            done < <(git diff --name-only -z)
 
             git fetch origin main
+            test "$(git rev-parse FETCH_HEAD)" = "$1" || { echo "Superseded commit"; exit 1; }
+            test "$(git branch --show-current)" = main || { echo "Production checkout must be on main"; exit 1; }
 
-            git checkout main
+            # Ignore only executable metadata during the fast-forward, never file bytes.
+            git -c core.fileMode=false merge --ff-only "$1"
+            test -z "$(git status --porcelain --untracked-files=no)" || { echo "ERROR: Post-sync working tree is not clean"; exit 1; }
 
-            echo "Working tree before reset (dirty tracked files will be discarded):"
-            git status --short || true
-
-            git reset --hard origin/main
-
-            if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
-              echo "ERROR: HEAD does not match origin/main after reset."
+            if [ "$(git rev-parse HEAD)" != "$1" ]; then
+              echo "ERROR: HEAD does not match the tested revision."
               exit 1
             fi
 
             echo "Synced to $(git rev-parse --short HEAD)"
-            git status --short || true
 
 
             # ----------------------------------
@@ -274,151 +351,3 @@ jobs:
             > /dev/null
 
           echo "Django admin static files are working."
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# name: Deploy to Ubuntu Server
-
-# on:
-#   push:
-#     branches:
-#       - main  # Change this to your deployment branch if it's not 'main'
-
-# jobs:
-#   deploy:
-#     runs-on: ubuntu-latest
-
-#     steps:
-#       - name: Checkout code
-#         uses: actions/checkout@v4
-
-#       - name: Setup SSH Connection
-#         run: |
-#           mkdir -p ~/.ssh
-#           echo "${{ secrets.EC2_PRIVATE_KEY }}" > ~/.ssh/id_rsa
-#           chmod 600 ~/.ssh/id_rsa
-#           ssh-keyscan -H 15.207.110.127 >> ~/.ssh/known_hosts
-
-#       - name: Deploy to Server
-#         run: |
-#           ssh ubuntu@15.207.110.127 << 'EOF'
-#             set -e  # Exit if any command fails
-#             echo "Updating system packages..."
-#             sudo apt update && sudo apt upgrade -y
-            
-#             echo "Virtual environment activate..."
-#             source venv/bin/activate
-
-#             echo "Pulling latest code from GitHub..."
-#             cd ~/befood-backend
-#             git pull origin main
-
-#             echo "Checking if requirements.txt is updated..."
-#             if git diff --quiet HEAD^ HEAD -- requirements.txt; then
-#               echo "No changes in requirements.txt, skipping installation."
-#             else
-#               echo "requirements.txt updated, installing dependencies..."
-#               pip install -r requirements.txt
-#             fi
-            
-#             echo "Installing/updating managed production cron jobs..."
-#             bash ~/befood-backend/scripts/cron/install_managed_cron.sh
-
-#             echo "Running system update again..."
-#             sudo apt update && sudo apt upgrade -y
-            
-#             echo "Restarting server..."
-#             sudo reboot
-#           EOF
-
-
-
-
-
-
-
-# name: Deploy BeFood Backend
-
-# on:
-#   push:
-#     branches:
-#       - main
-
-# concurrency:
-#   group: befood-production-deploy
-#   cancel-in-progress: false
-
-# jobs:
-#   deploy:
-#     runs-on: self-hosted
-
-#     steps:
-#       - name: Deploy backend
-#         shell: bash
-#         run: |
-#           set -euo pipefail
-
-#           echo "================================="
-#           echo "Deploying BeFood Backend"
-#           echo "================================="
-
-#           cd /home/ubuntu/befood-backend
-
-#           echo "Fetching latest source..."
-#           git fetch origin main
-#           git reset --hard origin/main
-
-#           echo "Activating Python virtual environment..."
-#           source /home/ubuntu/venv/bin/activate
-
-#           echo "Installing/updating dependencies..."
-#           pip install -r requirements.txt
-
-#           echo "Using production Django settings..."
-#           export DJANGO_ENV=prod
-#           export DJANGO_SETTINGS_MODULE=core.settings
-
-#           echo "Running Django system check..."
-#           python manage.py check
-
-#           echo "Applying database migrations..."
-#           python manage.py migrate --noinput
-
-#           echo "Collecting static files..."
-#           python manage.py collectstatic --noinput
-
-#           echo "Installing/updating managed cron jobs..."
-#           if [ -f scripts/cron/install_managed_cron.sh ]; then
-#             bash scripts/cron/install_managed_cron.sh
-#           else
-#             echo "Cron installer not found, skipping."
-#           fi
-
-#           echo "Restarting Gunicorn..."
-#           sudo supervisorctl restart guni:*
-
-#           echo "Checking Gunicorn..."
-#           sudo supervisorctl status
-
-#           echo "Testing Nginx configuration..."
-#           sudo nginx -t
-
-#           echo "Reloading Nginx..."
-#           sudo systemctl reload nginx
-
-#           echo "================================="
-#           echo "Deployment completed successfully"
-#           echo "================================="

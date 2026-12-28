@@ -748,8 +748,11 @@ class GuestMealConcurrencyTests(TransactionTestCase):
                     quantity=1,
                 )
                 return 'ok'
-            except Exception as exc:
-                return type(exc).__name__
+            except GuestMealQuotaError:
+                return 'quota'
+            finally:
+                # Django connections are thread-local; close each worker's connection.
+                connection.close()
 
         results = []
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -757,6 +760,7 @@ class GuestMealConcurrencyTests(TransactionTestCase):
             for fut in as_completed(futures):
                 results.append(fut.result())
         self.assertEqual(results.count('ok'), 1)
+        self.assertEqual(results.count('quota'), 1)
         usage = guest_usage_summary(self.customer)
         self.assertEqual(usage['used_quantity'], 10)
         connection.close()
