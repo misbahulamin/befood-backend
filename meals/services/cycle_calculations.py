@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from meals.models import Ingredient, MealCyclePlan, MealCyclePlanLine
+from meals.models import Item, MealCyclePlan, MealCyclePlanLine
 from meals.services.meal_offering import publish_meal_price_from_plan
 from meals.services.operational_cost import resolve_per_meal_operational_cost
 from meals.services.plan_roles import MAIN_ROLE
@@ -62,17 +62,17 @@ def plan_expected_servings(plan: MealCyclePlan) -> int:
     )
 
 
-def ingredient_has_resolvable_cost(ingredient: Ingredient) -> bool:
+def ingredient_has_resolvable_cost(ingredient: Item) -> bool:
     return ingredient.has_kg_pricing or ingredient.cost_per_customer is not None
 
 
-def require_resolvable_ingredient_cost(ingredient: Ingredient) -> None:
+def require_resolvable_ingredient_cost(ingredient: Item) -> None:
     if ingredient_has_resolvable_cost(ingredient):
         return
     raise ValidationError(
         {
             'ingredient': (
-                f'Ingredient "{ingredient.name}" has no resolvable cost. '
+                f'Item "{ingredient.name}" has no resolvable cost. '
                 'Provide kg pricing (price_per_kg and customers_per_kg) '
                 'or a flat cost_per_customer before using it on a plan.'
             )
@@ -92,14 +92,14 @@ def assert_plan_ingredients_have_resolvable_cost(plan: MealCyclePlan) -> None:
     raise ValidationError(
         {
             'ingredient': (
-                f'These ingredients have no resolvable cost: {names}. '
+                f'These items have no resolvable cost: {names}. '
                 'Provide kg pricing or cost_per_customer.'
             )
         }
     )
 
 
-def resolved_kg_cost_per_customer(ingredient: Ingredient) -> Decimal | None:
+def resolved_kg_cost_per_customer(ingredient: Item) -> Decimal | None:
     """Kg-only unit cost (`price_per_kg / customers_per_kg`), or None when no kg pair."""
     if not ingredient.has_kg_pricing:
         return None
@@ -109,27 +109,27 @@ def resolved_kg_cost_per_customer(ingredient: Ingredient) -> Decimal | None:
     )
 
 
-def flat_cost_contribution(ingredient: Ingredient) -> Decimal:
+def flat_cost_contribution(ingredient: Item) -> Decimal:
     """Flat cooking/piece cost contribution; null stored cost counts as 0 in the sum."""
     if ingredient.cost_per_customer is None:
         return Decimal('0')
     return Decimal(ingredient.cost_per_customer)
 
 
-def combined_unit_cost_per_customer(ingredient: Ingredient) -> Decimal:
+def combined_unit_cost_per_customer(ingredient: Item) -> Decimal:
     """Additive unit cost: (resolved_kg or 0) + (flat or 0)."""
     kg = resolved_kg_cost_per_customer(ingredient) or Decimal('0')
     return _quantize(kg + flat_cost_contribution(ingredient), COST_PLACES)
 
 
-def resolve_cost_per_customer(ingredient: Ingredient) -> Decimal:
+def resolve_cost_per_customer(ingredient: Item) -> Decimal:
     """Kg-only resolved unit cost. Prefer resolved_kg_cost_per_customer for nullable reads."""
     kg = resolved_kg_cost_per_customer(ingredient)
     if kg is None:
         raise ValidationError(
             {
                 'ingredient': (
-                    f'Ingredient "{ingredient.name}" has no kilogram pricing. '
+                    f'Item "{ingredient.name}" has no kilogram pricing. '
                     'Provide price_per_kg and customers_per_kg for resolved_cost_per_customer.'
                 )
             }
@@ -204,12 +204,12 @@ def calculate_package_totals(
 
 
 def build_one_meal_price_preview(
-    ingredients: list[Ingredient],
+    ingredients: list[Item],
     *,
     per_meal_operational_cost: Decimal,
     profit_percent: Decimal,
 ) -> dict:
-    """Single-serving admin cost preview from selected ingredients."""
+    """Single-serving admin cost preview from selected items."""
     for ingredient in ingredients:
         require_resolvable_ingredient_cost(ingredient)
 
@@ -240,7 +240,7 @@ def build_one_meal_price_preview(
     }
 
 
-def build_plan_cost_preview(plan: MealCyclePlan, ingredients: list[Ingredient]) -> dict:
+def build_plan_cost_preview(plan: MealCyclePlan, ingredients: list[Item]) -> dict:
     per_meal_op = resolve_per_meal_operational_cost(plan.cycle.year, plan.cycle.month)
     preview = build_one_meal_price_preview(
         ingredients,
@@ -462,14 +462,14 @@ def replace_plan_lines(
 
     ingredient_ids = [item['ingredient'].pk if hasattr(item['ingredient'], 'pk') else item['ingredient'] for item in line_payloads]
     if len(ingredient_ids) != len(set(ingredient_ids)):
-        raise ValidationError({'lines': 'Duplicate ingredients are not allowed in one plan.'})
+        raise ValidationError({'lines': 'Duplicate items are not allowed in one plan.'})
 
     plan.lines.all().delete()
     created = []
     for item in line_payloads:
         ingredient = item['ingredient']
         if not getattr(ingredient, 'is_active', True):
-            raise ValidationError({'ingredient': f'Ingredient "{ingredient}" must be active.'})
+            raise ValidationError({'ingredient': f'Item "{ingredient}" must be active.'})
         require_resolvable_ingredient_cost(ingredient)
         created.append(
             MealCyclePlanLine.objects.create(

@@ -515,7 +515,7 @@ class MealStatisticsResponseSerializer(serializers.Serializer):
     periods = MealDemandPeriodSerializer(many=True)
 
 
-class IngredientRequirementSerializer(serializers.Serializer):
+class ItemRequirementSerializer(serializers.Serializer):
     ingredient_public_id = serializers.UUIDField()
     name = serializers.CharField()
     unit = serializers.CharField(allow_null=True)
@@ -558,7 +558,7 @@ class KitchenTodayRequirementSerializer(serializers.Serializer):
     total_customers = serializers.IntegerField()
     packages = MealDemandPackageSerializer(many=True)
     ingredients_incomplete = serializers.BooleanField()
-    ingredients = IngredientRequirementSerializer(many=True)
+    ingredients = ItemRequirementSerializer(many=True)
 
 
 class KitchenOrderDetailsCustomerSerializer(serializers.Serializer):

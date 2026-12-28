@@ -16,7 +16,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -174,13 +174,13 @@ class MealDemandServiceTestCase(TestCase):
             is_active=True,
         )
 
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice Demand',
             price_per_kg=Decimal('80.00'),
             customers_per_kg=Decimal('5.00'),  # 0.2 kg per person
             is_active=True,
         )
-        self.spice = Ingredient.objects.create(
+        self.spice = Item.objects.create(
             name='Spice Demand',
             cost_per_customer=Decimal('2.00'),
             is_active=True,
@@ -315,19 +315,19 @@ class MealDemandServiceTestCase(TestCase):
 
     def test_item_wise_contributions_shared_and_exclusive(self):
         """Student-style vs Regular-style menus: shared Dal/Rice, exclusive Vegetable/Fish."""
-        dal = Ingredient.objects.create(
+        dal = Item.objects.create(
             name='Dal Shared',
             price_per_kg=Decimal('100.00'),
             customers_per_kg=Decimal('10.00'),
             is_active=True,
         )
-        vegetable = Ingredient.objects.create(
+        vegetable = Item.objects.create(
             name='Vegetable Only',
             price_per_kg=Decimal('60.00'),
             customers_per_kg=Decimal('5.00'),
             is_active=True,
         )
-        fish = Ingredient.objects.create(
+        fish = Item.objects.create(
             name='Fish Only',
             price_per_kg=Decimal('400.00'),
             customers_per_kg=Decimal('2.00'),
@@ -952,7 +952,7 @@ class MealDemandAPITestCase(APITestCase):
         ingredients = []
         for name in ingredient_names:
             ingredients.append(
-                Ingredient.objects.create(
+                Item.objects.create(
                     name=name,
                     price_per_kg=Decimal('100.00'),
                     customers_per_kg=Decimal('5.00'),
@@ -1154,7 +1154,7 @@ class MealDemandAPITestCase(APITestCase):
 
     def test_history_after_confirm_and_frozen_qty(self):
         self._auth(self.admin_token)
-        rice = Ingredient.objects.create(
+        rice = Item.objects.create(
             name='Hist Rice',
             price_per_kg=Decimal('70.00'),
             customers_per_kg=Decimal('2.00'),

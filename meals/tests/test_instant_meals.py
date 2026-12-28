@@ -16,7 +16,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
 from meals.models import (
-    Ingredient,
+    Item,
     InstantMealSettings,
     MealCategory,
     MealCycle,
@@ -147,19 +147,19 @@ class InstantMealListAPITests(APITestCase):
             meal_period=MealCategory.MealPeriod.BOTH,
             meal_thumbnail=make_test_image('regular.jpg'),
         )
-        self.chicken = Ingredient.objects.create(
+        self.chicken = Item.objects.create(
             name='Chicken',
             cost_per_customer=Decimal('20.00'),
         )
-        self.rice = Ingredient.objects.create(
+        self.rice = Item.objects.create(
             name='Rice',
             cost_per_customer=Decimal('12.00'),
         )
-        self.dal = Ingredient.objects.create(
+        self.dal = Item.objects.create(
             name='Dal',
             cost_per_customer=Decimal('8.00'),
         )
-        self.fish = Ingredient.objects.create(
+        self.fish = Item.objects.create(
             name='Fish',
             cost_per_customer=Decimal('25.00'),
         )

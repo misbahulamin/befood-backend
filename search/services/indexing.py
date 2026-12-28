@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from django.db import transaction
 
-from meals.models import Ingredient, MealCategory
+from meals.models import Item, MealCategory
 from search.models import SearchDocument, SearchKeyword
 from search.services.catalog_cache import invalidate_catalog_cache
 from search.services.normalize import normalize_query
@@ -126,7 +126,7 @@ def sync_search_catalog() -> dict[str, int]:
         updated += int(not was_created)
         _ensure_title_keywords(document)
 
-    for ingredient in Ingredient.objects.filter(is_active=True, is_customer_visible=True):
+    for ingredient in Item.objects.filter(is_active=True, is_customer_visible=True):
         defaults = {
             'document_type': SearchDocument.DocumentType.FOOD,
             'title_en': ingredient.name,

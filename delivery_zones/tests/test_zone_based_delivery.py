@@ -32,7 +32,7 @@ from delivery_zones.services.zones import (
     delete_zone_if_empty,
 )
 from meals.models import (
-    Ingredient,
+    Item,
     MealCategory,
     MealCycle,
     MealCyclePlan,
@@ -531,7 +531,7 @@ class DeliveryZoneAPITests(APITestCase):
         ingredients = []
         for name in ingredient_names:
             ingredients.append(
-                Ingredient.objects.create(
+                Item.objects.create(
                     name=name,
                     price_per_kg=Decimal('100.00'),
                     customers_per_kg=Decimal('5.00'),

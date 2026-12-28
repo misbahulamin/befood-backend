@@ -2,7 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .cycle_views import (
-    IngredientViewSet,
+    ItemViewSet,
     MealCyclePlanLineViewSet,
     MealCyclePlanViewSet,
     MealCycleViewSet,
@@ -23,7 +23,9 @@ from .views import MealCategoryViewSet
 app_name = 'meals'
 
 router = DefaultRouter()
-router.register('ingredients', IngredientViewSet, basename='ingredients')
+router.register('items', ItemViewSet, basename='items')
+# Former name of `items`. Installed clients and open admin tabs still call it; do not remove.
+router.register('ingredients', ItemViewSet, basename='ingredients')
 router.register('cycles', MealCycleViewSet, basename='cycles')
 router.register('cycle-plans', MealCyclePlanViewSet, basename='cycle-plans')
 router.register('cycle-plan-lines', MealCyclePlanLineViewSet, basename='cycle-plan-lines')

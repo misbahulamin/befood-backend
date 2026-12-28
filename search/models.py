@@ -5,7 +5,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 
 from core.models import PublicIdMixin
-from meals.models import Ingredient, MealCategory
+from meals.models import Item, MealCategory
 from user_management.models import TimeStampedModel
 
 
@@ -46,7 +46,7 @@ class SearchDocument(PublicIdMixin, TimeStampedModel):
         related_name='search_documents',
     )
     ingredient = models.ForeignKey(
-        Ingredient,
+        Item,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,

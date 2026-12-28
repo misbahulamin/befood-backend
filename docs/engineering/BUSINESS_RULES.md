@@ -39,6 +39,10 @@ this file yet; where they differ, ask the owner.
 
 ## Meals and charging
 
+- An **Item** is a dish on the menu, such as khichuri or fish. It was called `Ingredient` until
+  2026-12-28. The table `meals_ingredient`, the `ingredient*` API fields and the address
+  `/meals/ingredients/` keep the old name for live data and installed apps; the current address is
+  `/meals/items/`. What a dish is cooked with is a separate concept and is not modelled yet.
 - Meal-off cutoffs on the service date, Asia/Dhaka: lunch 00:00, dinner 16:00 (*default*).
   At the cutoff itself a change is still allowed.
 - A meal is charged only when it is marked delivered, once per delivery.

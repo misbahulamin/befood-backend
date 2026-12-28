@@ -8,12 +8,12 @@ from rest_framework.response import Response
 from user_management.api.permissions import IsVerifiedAdmin
 
 from ..filters import (
-    IngredientFilter,
+    ItemFilter,
     MealCycleFilter,
     MealCyclePlanFilter,
     MealCyclePlanLineFilter,
 )
-from ..models import Ingredient, MealCycle, MealCyclePlan, MealCyclePlanLine
+from ..models import Item, MealCycle, MealCyclePlan, MealCyclePlanLine
 from ..services.cycle_calculations import (
     build_plan_cost_preview,
     build_plan_summary,
@@ -22,7 +22,7 @@ from ..services.cycle_calculations import (
     replace_plan_lines,
 )
 from .cycle_serializers import (
-    IngredientSerializer,
+    ItemSerializer,
     MealCyclePlanCostPreviewSerializer,
     MealCyclePlanLineBulkSerializer,
     MealCyclePlanLineSerializer,
@@ -41,11 +41,11 @@ def _django_validation_to_response(exc: DjangoValidationError):
 
 
 @extend_schema_view(
-    list=extend_schema(tags=['Admin Meal Cycle'], summary='List ingredients'),
-    retrieve=extend_schema(tags=['Admin Meal Cycle'], summary='Retrieve ingredient detail'),
+    list=extend_schema(tags=['Admin Meal Cycle'], summary='List items'),
+    retrieve=extend_schema(tags=['Admin Meal Cycle'], summary='Retrieve item detail'),
     create=extend_schema(
         tags=['Admin Meal Cycle'],
-        summary='Create ingredient',
+        summary='Create item',
         description=(
             'Catalog pricing is optional: provide both price_per_kg and customers_per_kg, '
             'optional flat cost_per_customer (per customer/piece cooking cost), both together, '
@@ -54,21 +54,21 @@ def _django_validation_to_response(exc: DjangoValidationError):
             'Plan lines require at least one pricing source before attach.'
         ),
     ),
-    partial_update=extend_schema(tags=['Admin Meal Cycle'], summary='Update ingredient'),
+    partial_update=extend_schema(tags=['Admin Meal Cycle'], summary='Update item'),
     destroy=extend_schema(
         tags=['Admin Meal Cycle'],
-        summary='Delete ingredient',
-        responses={204: OpenApiResponse(description='Ingredient deleted')},
+        summary='Delete item',
+        responses={204: OpenApiResponse(description='Item deleted')},
     ),
 )
-class IngredientViewSet(viewsets.ModelViewSet):
-    queryset = Ingredient.objects.all()
-    serializer_class = IngredientSerializer
+class ItemViewSet(viewsets.ModelViewSet):
+    queryset = Item.objects.all()
+    serializer_class = ItemSerializer
     lookup_field = 'public_id'
     lookup_url_kwarg = 'public_id'
     permission_classes = [IsVerifiedAdmin]
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
-    filterset_class = IngredientFilter
+    filterset_class = ItemFilter
     ordering_fields = ['name', 'price_per_kg', 'created_at', 'is_customer_visible']
     ordering = ['name']
     http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
@@ -136,7 +136,7 @@ class MealCyclePlanViewSet(viewsets.ModelViewSet):
         tags=['Admin Meal Cycle'],
         summary='Get cycle plan cost summary',
         description=(
-            'Returns package costing totals. Draft plans use live ingredient and '
+            'Returns package costing totals. Draft plans use live item and '
             'operational costs; finalized plans use snapshots. Includes '
             '`service_days` (package duration basis for `expected_servings`, distinct from '
             '`cycle.cycle_days`), `published_meal_total_price` (last published '
@@ -214,9 +214,9 @@ class MealCyclePlanViewSet(viewsets.ModelViewSet):
 
     @extend_schema(
         tags=['Admin Meal Cycle'],
-        summary='Preview one-meal cost for selected ingredients',
+        summary='Preview one-meal cost for selected items',
         description=(
-            'Verified-admin only. Returns selected ingredients cost, '
+            'Verified-admin only. Returns selected items cost, '
             'per_meal_operational_cost for the plan cycle month, profit_percent, '
             'and final_meal_price for one serving.'
         ),

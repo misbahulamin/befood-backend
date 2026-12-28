@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from .models import (
-    Ingredient,
+    Item,
     InstantMealSettings,
     MealCategory,
     MealCycle,
@@ -63,8 +63,8 @@ class MealCategoryAdmin(admin.ModelAdmin):
     readonly_fields = ('public_id', 'created_at', 'updated_at')
 
 
-@admin.register(Ingredient)
-class IngredientAdmin(admin.ModelAdmin):
+@admin.register(Item)
+class ItemAdmin(admin.ModelAdmin):
     list_display = (
         'name',
         'price_per_kg',

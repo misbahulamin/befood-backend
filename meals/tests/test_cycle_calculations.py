@@ -6,7 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
 from PIL import Image
 
-from meals.models import Ingredient, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
+from meals.models import Item, MealCategory, MealCycle, MealCyclePlan, MealCyclePlanLine
 from meals.services.cycle_calculations import (
     build_line_detail,
     build_plan_summary,
@@ -76,12 +76,12 @@ class OperationalCostServiceTests(TestCase):
 
 class CycleCostingFormulaTests(TestCase):
     def setUp(self):
-        self.beef = Ingredient.objects.create(
+        self.beef = Item.objects.create(
             name='Beef',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),
         )
-        self.veg = Ingredient.objects.create(
+        self.veg = Item.objects.create(
             name='Vegetables',
             cost_per_customer=Decimal('6.00'),
         )
@@ -101,7 +101,7 @@ class CycleCostingFormulaTests(TestCase):
         with self.assertRaises(ValidationError) as ctx:
             resolve_cost_per_customer(self.veg)
         self.assertIn('ingredient', ctx.exception.message_dict)
-        unpriced = Ingredient.objects.create(name='Unpriced')
+        unpriced = Item.objects.create(name='Unpriced')
         with self.assertRaises(ValidationError) as ctx:
             resolve_cost_per_customer(unpriced)
         self.assertIn('ingredient', ctx.exception.message_dict)
@@ -148,7 +148,7 @@ class CycleCostingFormulaTests(TestCase):
         self.assertEqual(detail['line_product_cost'], '360.00')
 
     def test_additive_kg_plus_flat_line_product_cost(self):
-        both = Ingredient.objects.create(
+        both = Item.objects.create(
             name='Chicken Both',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),
@@ -176,7 +176,7 @@ class CycleCostingFormulaTests(TestCase):
         self.assertEqual(detail['line_product_cost'], str(expected))
 
     def test_summary_rejects_unpriced_line_ingredient(self):
-        unpriced = Ingredient.objects.create(name='Unpriced Line')
+        unpriced = Item.objects.create(name='Unpriced Line')
         meal = MealCategory.objects.create(
             meal_name='Unpriced Plan',
             total_price=None,
@@ -403,7 +403,7 @@ class CycleCostingFormulaTests(TestCase):
         )
 
     def test_summary_product_cost_sums_additive_line_costs(self):
-        both = Ingredient.objects.create(
+        both = Item.objects.create(
             name='Beef Plus Cooking',
             price_per_kg=Decimal('650.00'),
             customers_per_kg=Decimal('12.00'),
@@ -473,7 +473,7 @@ class CycleCostingFormulaTests(TestCase):
             profit_percent=Decimal('15'),
         )
         unit_cost = Decimal('2533.29') / Decimal('60')
-        ingredient = Ingredient.objects.create(
+        ingredient = Item.objects.create(
             name='Main Combo',
             cost_per_customer=unit_cost,
         )
@@ -526,7 +526,7 @@ class CycleCostingFormulaTests(TestCase):
             profit_percent=Decimal('15'),
         )
         unit_cost = Decimal('2533.29') / Decimal('60')
-        ingredient = Ingredient.objects.create(
+        ingredient = Item.objects.create(
             name='Main Combo',
             cost_per_customer=unit_cost,
         )

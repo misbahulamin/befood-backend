@@ -15,7 +15,7 @@ from inventory.models import (
 )
 from inventory.services.items import stock_signals
 from inventory.services.ledger import inventory_value
-from meals.models import Ingredient
+from meals.models import Item
 
 
 class InventoryItemSerializer(serializers.ModelSerializer):
@@ -95,9 +95,9 @@ class InventoryItemWriteSerializer(serializers.Serializer):
         if value is None:
             return None
         try:
-            return Ingredient.objects.get(public_id=value)
-        except Ingredient.DoesNotExist as exc:
-            raise serializers.ValidationError('Ingredient not found.') from exc
+            return Item.objects.get(public_id=value)
+        except Item.DoesNotExist as exc:
+            raise serializers.ValidationError('Menu item not found.') from exc
 
 
 class InventoryItemUpdateSerializer(serializers.Serializer):
@@ -121,9 +121,9 @@ class InventoryItemUpdateSerializer(serializers.Serializer):
         if value is None:
             return None
         try:
-            return Ingredient.objects.get(public_id=value)
-        except Ingredient.DoesNotExist as exc:
-            raise serializers.ValidationError('Ingredient not found.') from exc
+            return Item.objects.get(public_id=value)
+        except Item.DoesNotExist as exc:
+            raise serializers.ValidationError('Menu item not found.') from exc
 
 
 class InventoryPurchaseLineSerializer(serializers.ModelSerializer):

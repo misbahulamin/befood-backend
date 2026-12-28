@@ -151,7 +151,7 @@ class MonthlyMenuScheduleViewSet(viewsets.ModelViewSet):
     @extend_schema(
         tags=['Admin Meal Menu Schedule'],
         summary='Quota usage summary for schedule',
-        responses={200: OpenApiResponse(description='Per-ingredient quota usage')},
+        responses={200: OpenApiResponse(description='Per-item quota usage')},
     )
     @action(detail=True, methods=['get'], url_path='quota-summary')
     def quota_summary(self, request, public_id=None):
