@@ -14,7 +14,7 @@ Read before changing code:
 
 ## Hard rules
 
-1. **A push or merge to `main` deploys to production immediately.** Work on a branch and open a
+1. **A push or merge to `main` deploys to production once CI passes.** Work on a branch and open a
    pull request. Never push to `main`. Never merge without the owner's explicit approval.
 2. **Always set `DJANGO_ENV=local`** before any `manage.py` command. Never run a command, test,
    shell or script against the production database.
@@ -40,8 +40,8 @@ python manage.py spectacular --file /tmp/schema.yml
 Production runs PostgreSQL. Run anything that touches wallet, orders, referrals or row locking
 on a local PostgreSQL too: SQLite ignores `varchar` limits and `select_for_update` restrictions.
 
-The full suite has known failing tests. Compare with `main` before blaming your change, and do
-not skip or delete a test to make the run pass.
+The full suite passes on `main`, and CI runs it on PostgreSQL before every deploy. Do not skip or
+delete a test to make the run pass.
 
 ## Conventions
 

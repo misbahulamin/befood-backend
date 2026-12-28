@@ -37,7 +37,7 @@ A backend change can affect all of them. See the compatibility rules in `PRODUCT
 | Delivery | `service_area`, `delivery_zones`, `delivery_schedules` |
 | Communication | `notifications`, `support` |
 | Content | `notices`, `announcements`, `sliders`, `faqs`, `policies`, `blogs`, `assets`, `app_config` |
-| Shared | `core`, `business`, `search` |
+| Shared | `core`, `business`, `search`, `analytics` |
 | Not in use | `payments`, `delivery`, `promotions` |
 
 Each app keeps its logic in `services/`, endpoints in `api/`, and models in `models.py`.
@@ -72,14 +72,22 @@ Asia/Dhaka.
 | --- | --- |
 | Mark lunch and dinner delivered, and charge | 15:00 and 23:00 |
 | Wallet thresholds | 08:00 and 20:00 |
-| Unassigned delivery digest | 18:00 and 22:00 |
+| Unassigned delivery digest | 5 minutes after each meal-off cutoff |
 | Create upcoming deliveries | 04:00 |
 | Monthly delivery fee | 08:30, 14:30 and 18:30 |
+| Product analytics totals for the previous day | 02:30 |
+| Remove product analytics events older than 180 days | Sunday 09:00 |
 | Support auto-reply, long-block cancellation, low-balance skip | every minute |
 
 ## Deployment
 
-`.github/workflows/deploy.yml` runs on every push to `main`, including documentation changes. It
-updates the code on the server, installs requirements, runs checks and migrations, collects static
-files, restarts the application and reinstalls the managed cron jobs. It does not run the test suite.
-So test before merging.
+`.github/workflows/deploy.yml` runs lint, migration checks and the full test suite on PostgreSQL for
+every pull request, and again on every push to `main`, including documentation changes. On `main` it
+then deploys the tested commit: it updates the code on the server, installs requirements, runs
+migrations, collects static files, reinstalls the managed cron jobs, restarts the application and
+checks that the API answers.
+
+- It takes no database snapshot and does not roll back by itself. Migrations run before the restart,
+  so they must also work with the version that is still running.
+- A new script in `scripts/cron` must be committed as executable and added to both lists in the
+  workflow. Otherwise the next deploy stops.

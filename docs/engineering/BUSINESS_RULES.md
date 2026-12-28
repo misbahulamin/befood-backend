@@ -53,13 +53,16 @@ this file yet; where they differ, ask the owner.
   take both pay by the tier of their delivery sub-location.
 - Monthly fees are collected from the 5th to the 15th (*default*), once per customer and month.
 - Automatic collection is off by default. Turning it on starts charging customers.
+- Automatic collection waits until the customer has one charged meal in that month. The first month of
+  a customer's first subscription is prorated by calendar days.
 
 ## Guest and test meals
 
 - **Guest meal:** active subscribers only, paid from the wallet in advance: slot price plus a
-  10 BDT box charge. At most 10 per request and 10 per month (*default*).
+  10 BDT box charge. At most 10 per request and 10 per month (*default*). The customer can cancel
+  until the meal-off cutoff, and the full amount returns to the recharge balance once.
 - **Test meal:** customers without a subscription, 2 in a lifetime (*default*), plus the box charge.
-  Payment is manual, and the wallet is not debited.
+  Payment is manual, and the wallet is not debited. A cancelled test meal does not use up the limit.
 
 ## Referral and Onahar
 
