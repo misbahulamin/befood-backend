@@ -14,6 +14,7 @@ from wallet.api.views import _funding_error_response
 from wallet.api.withdrawal_serializers import WithdrawApproveSerializer
 from wallet.models import WalletTransaction
 from wallet.services.funding import (
+    FirstTimeFloorConflictError,
     FundingRequestConflictError,
     approve_recharge,
     approve_withdraw,
@@ -161,6 +162,7 @@ class AdminFundingRequestViewSet(
                 )
         except (
             FundingRequestConflictError,
+            FirstTimeFloorConflictError,
             PlatformFloatError,
             PendingTransactionError,
         ) as exc:

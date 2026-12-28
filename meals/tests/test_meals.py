@@ -96,6 +96,14 @@ class MealAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('meal_type', response.data)
 
+    def test_create_meal_fails_without_meal_type(self):
+        self._auth()
+        payload = self._meal_payload()
+        del payload['meal_type']
+        response = self.client.post(self.list_url, payload, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('meal_type', response.data)
+
     def test_create_meal_fails_if_meal_period_invalid(self):
         self._auth()
         response = self.client.post(

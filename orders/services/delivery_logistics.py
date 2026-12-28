@@ -48,6 +48,24 @@ class LogisticsError(Exception):
         self.code = code
 
 
+DISPATCH_ADDRESS_REQUIRED_STATUSES = frozenset(
+    {
+        OrderDelivery.LogisticsStatus.ASSIGNED,
+        OrderDelivery.LogisticsStatus.ACCEPTED,
+        OrderDelivery.LogisticsStatus.PICKED_UP,
+        OrderDelivery.LogisticsStatus.OUT_FOR_DELIVERY,
+    }
+)
+
+
+def missing_test_meal_delivery_address(delivery: OrderDelivery) -> bool:
+    """True for a Test Meal stop with no address snapshot and no bound place."""
+    if not delivery.test_meal_order_id:
+        return False
+    has_snapshot = bool((delivery.delivery_full_address_snapshot or '').strip())
+    return not has_snapshot and delivery.delivery_place_id is None
+
+
 def compute_delivery_duration_seconds(delivery: OrderDelivery) -> int | None:
     """Prefer picked_up → delivered, else out_for_delivery / assigned → delivered."""
     end = delivery.delivered_at
@@ -203,6 +221,16 @@ def transition_logistics_status(
 
     if current == to_status:
         return locked
+
+    if (
+        to_status in DISPATCH_ADDRESS_REQUIRED_STATUSES
+        and missing_test_meal_delivery_address(locked)
+    ):
+        raise LogisticsError(
+            'Delivery address is missing for this Test Meal. '
+            'Assign a delivery address before dispatch.',
+            code='MISSING_DELIVERY_ADDRESS',
+        )
 
     if to_status == OrderDelivery.LogisticsStatus.DELIVERED and allow_phase_a_deliver_shortcut:
         return record_phase_a_delivered(

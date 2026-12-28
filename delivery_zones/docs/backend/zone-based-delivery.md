@@ -68,7 +68,7 @@ Data migration `delivery_zones.0003_backfill_default_sub_locations` creates one 
 | `services/today_summary.py` | Rider today metrics + package breakdown |
 | `services/ops.py` | Admin summary with per-sub-location counts; unassigned = missing sub-location |
 | `services/geo_analytics.py` | Period geo matrix + rankings (see [delivery-geo-analytics.md](./delivery-geo-analytics.md)) |
-| `services/unassigned_digest.py` | Twice-daily admin email of active subscribers with null `delivery_sub_location` (see [unassigned-delivery-digest.md](./unassigned-delivery-digest.md)) |
+| `services/unassigned_digest.py` | Meal-off+5m gated lunch/dinner admin digest of unassigned active subscribers + Test Meal users (see [unassigned-delivery-digest.md](./unassigned-delivery-digest.md)) |
 
 ## Mounted URLs
 

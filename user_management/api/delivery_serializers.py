@@ -46,6 +46,7 @@ class CustomerDeliveryPlaceSerializer(serializers.ModelSerializer):
 
 class CustomerDeliveryPlaceWriteSerializer(serializers.Serializer):
     label = serializers.CharField(max_length=100)
+    # The service requires full_address or formatted_address; older clients send either one.
     full_address = serializers.CharField(required=False, allow_blank=True, default='')
     city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='Dhaka')
     area = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')

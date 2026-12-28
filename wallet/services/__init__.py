@@ -17,12 +17,17 @@ from wallet.services.ledger import (  # noqa: F401
     withdraw_wallet,
 )
 from wallet.services.funding import (  # noqa: F401
+    BelowRegularRechargePendingError,
     DuplicateProviderRefError,
+    FirstTimeFloorConflictError,
     FundingRequestConflictError,
+    RechargeBelowMinimumError,
+    RechargeMinimumResolution,
     approve_recharge,
     approve_withdraw,
     reject_recharge,
     reject_withdraw,
     request_recharge,
     request_withdraw,
+    resolve_recharge_minimum,
 )

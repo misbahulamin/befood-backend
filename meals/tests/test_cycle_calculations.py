@@ -561,3 +561,103 @@ class CycleCostingFormulaTests(TestCase):
         self.assertEqual(summary['published_price_delta'], str(expected_delta))
         self.assertGreater(Decimal(summary['published_price_delta']), Decimal('0'))
         self.assertIsNotNone(summary['realized_profit_margin_percent'])
+
+    def test_january_monthly_both_summary_exposes_service_days(self):
+        ensure_operational_cost_month(2027, 1, items=[])
+        meal = MealCategory.objects.create(
+            meal_name='Monthly Both Jan',
+            total_price=None,
+            meal_type='monthly',
+            meal_period='both',
+            meal_thumbnail=make_test_image('monthly-both-jan.jpg'),
+        )
+        cycle = MealCycle.objects.create(year=2027, month=1)
+        plan = MealCyclePlan.objects.create(
+            cycle=cycle,
+            meal_category=meal,
+            profit_percent=Decimal('10'),
+        )
+        MealCyclePlanLine.objects.create(
+            plan=plan,
+            ingredient=self.beef,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=62,
+        )
+        summary = build_plan_summary(plan)
+        self.assertEqual(summary['service_days'], 31)
+        self.assertEqual(summary['expected_servings'], 62)
+        self.assertEqual(summary['main_servings_expected'], 62)
+        self.assertEqual(summary['cycle']['cycle_days'], 31)
+        self.assertEqual(summary['cycle']['total_meals'], 62)
+
+    def test_january_daily_both_summary_service_days_not_month_length(self):
+        ensure_operational_cost_month(2027, 1, items=[])
+        meal = MealCategory.objects.create(
+            meal_name='Daily Both Jan',
+            total_price=None,
+            meal_type='daily',
+            meal_period='both',
+            meal_thumbnail=make_test_image('daily-both-jan.jpg'),
+        )
+        cycle = MealCycle.objects.create(year=2027, month=1)
+        plan = MealCyclePlan.objects.create(
+            cycle=cycle,
+            meal_category=meal,
+            profit_percent=Decimal('10'),
+        )
+        MealCyclePlanLine.objects.create(
+            plan=plan,
+            ingredient=self.beef,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=2,
+        )
+        summary = build_plan_summary(plan)
+        self.assertEqual(summary['service_days'], 1)
+        self.assertEqual(summary['expected_servings'], 2)
+        self.assertEqual(summary['main_servings_expected'], 2)
+        self.assertEqual(summary['cycle']['cycle_days'], 31)
+        self.assertEqual(summary['cycle']['total_meals'], 62)
+
+    def test_draft_plan_keeps_lines_after_meal_type_corrected_to_monthly(self):
+        ensure_operational_cost_month(2027, 1, items=[])
+        meal = MealCategory.objects.create(
+            meal_name='Mis-typed Daily',
+            total_price=None,
+            meal_type='daily',
+            meal_period='both',
+            meal_thumbnail=make_test_image('mistyped-daily.jpg'),
+        )
+        cycle = MealCycle.objects.create(year=2027, month=1)
+        plan = MealCyclePlan.objects.create(
+            cycle=cycle,
+            meal_category=meal,
+            profit_percent=Decimal('10'),
+        )
+        line = MealCyclePlanLine.objects.create(
+            plan=plan,
+            ingredient=self.beef,
+            product_role=MealCyclePlanLine.ProductRole.MAIN,
+            servings_count=62,
+        )
+        wrong_summary = build_plan_summary(plan)
+        self.assertEqual(wrong_summary['expected_servings'], 2)
+        self.assertEqual(wrong_summary['service_days'], 1)
+
+        meal.meal_type = 'monthly'
+        meal.save(update_fields=['meal_type', 'updated_at'])
+        plan.refresh_from_db()
+        line.refresh_from_db()
+
+        self.assertEqual(line.servings_count, 62)
+        self.assertEqual(plan.lines.count(), 1)
+
+        summary = build_plan_summary(plan)
+        self.assertEqual(summary['service_days'], 31)
+        self.assertEqual(summary['expected_servings'], 62)
+        self.assertEqual(summary['main_servings_total'], 62)
+
+        finalize_plan(plan)
+        plan.refresh_from_db()
+        self.assertEqual(plan.status, MealCyclePlan.Status.FINALIZED)
+        finalized = build_plan_summary(plan)
+        self.assertEqual(finalized['expected_servings'], 62)

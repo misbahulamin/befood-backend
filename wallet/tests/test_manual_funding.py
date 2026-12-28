@@ -43,9 +43,17 @@ def _set_meal_stop_threshold(amount: Decimal) -> None:
 
 
 def _set_minimum_recharge_amount(amount: Decimal) -> None:
+    """Align subscription + regular floors so first-time effective minimum matches."""
     settings_obj = OrderWalletSettings.load()
     settings_obj.minimum_recharge_amount = amount
-    settings_obj.save(update_fields=['minimum_recharge_amount', 'updated_at'])
+    settings_obj.min_wallet_balance_to_order = amount
+    settings_obj.save(
+        update_fields=[
+            'minimum_recharge_amount',
+            'min_wallet_balance_to_order',
+            'updated_at',
+        ]
+    )
 
 
 def _ensure_active_subscription(profile) -> None:

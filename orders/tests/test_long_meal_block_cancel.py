@@ -26,6 +26,12 @@ from orders.models import (
 )
 from orders.services.long_meal_block_cancel import (
     LONG_BLOCK_CANCEL_REASON,
+    REVIEW_REASON_BLANK_OR_UNKNOWN_METHOD,
+    REVIEW_REASON_MISSING_PACKAGE,
+    REVIEW_REASON_MISSING_PAYMENT,
+    REVIEW_REASON_NULL_AMOUNT,
+    REVIEW_REASON_SKIPPED_PAYMENT,
+    REVIEW_REASON_UNRECOGNIZED_STATUS,
     run_long_meal_block_cancel_pass,
 )
 from orders.services.subscription_service import subscribe_customer
@@ -269,6 +275,107 @@ class LongMealBlockCancelServiceTests(TestCase):
         self.assertEqual(result.due_count, 1)
         self.assertEqual(result.due_rows[0].customer_id, unpaid_c.pk)
         self.assertGreaterEqual(result.manual_review_count, 2)
+        review_by_id = {row.customer_id: row for row in result.manual_review_rows}
+        self.assertEqual(
+            review_by_id[blank_c.pk].review_reason,
+            REVIEW_REASON_BLANK_OR_UNKNOWN_METHOD,
+        )
+        self.assertEqual(
+            review_by_id[missing_pay_c.pk].review_reason,
+            REVIEW_REASON_MISSING_PAYMENT,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        digest = mail.outbox[0]
+        self.assertIn('due=1', digest.subject)
+        self.assertIn(f'review={result.manual_review_count}', digest.subject)
+
+    def test_manual_review_rows_one_per_reason_path(self):
+        blank_c = self._make_customer('revblank', phone='1712000030')
+        missing_c = self._make_customer('revmiss', phone='1712000031')
+        skipped_c = self._make_customer('revskip', phone='1712000032')
+        null_c = self._make_customer('revnull', phone='1712000033')
+        weird_c = self._make_customer('revweird', phone='1712000034')
+        package_c = self._make_customer('revpkg', phone='1712000035')
+
+        broken_plan = MealCategory.objects.create(
+            meal_name='Broken Free-Delivery Flag Plan',
+            total_price=Decimal('2000.00'),
+            meal_thumbnail=make_test_image('lmb_broken.jpg'),
+            meal_type=MealCategory.MealType.MONTHLY,
+            meal_period=MealCategory.MealPeriod.BOTH,
+            is_active=True,
+            is_subscribable=True,
+            is_free_delivery=False,
+        )
+
+        self._subscribe(blank_c, method=None)
+        self._subscribe(missing_c, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        self._subscribe(skipped_c, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        self._subscribe(null_c, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        self._subscribe(weird_c, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        self._subscribe(
+            package_c,
+            method=CustomerSubscription.DeliveryFeeMethod.MONTHLY,
+            meal=broken_plan,
+        )
+
+        for c in (blank_c, missing_c, skipped_c, null_c, weird_c, package_c):
+            self._block(c, days=50)
+
+        self._payment(skipped_c, status=DeliveryFeePayment.Status.SKIPPED)
+        self._payment(null_c, status=DeliveryFeePayment.Status.PENDING, amount=None)
+        weird_pay = self._payment(
+            weird_c, status=DeliveryFeePayment.Status.PENDING, amount=Decimal('90.00')
+        )
+        # Force an unrecognized status value for the matrix branch.
+        DeliveryFeePayment.objects.filter(pk=weird_pay.pk).update(status='legacy_unknown')
+
+        # meal_id is NOT NULL; hide is_free_delivery only on broken_plan.
+        real_hasattr = hasattr
+
+        def _hasattr_missing_free_delivery(obj, name):
+            if name == 'is_free_delivery' and getattr(obj, 'pk', None) == broken_plan.pk:
+                return False
+            return real_hasattr(obj, name)
+
+        with patch('builtins.hasattr', side_effect=_hasattr_missing_free_delivery):
+            result = run_long_meal_block_cancel_pass(now_local=self.gate_now, force=True)
+
+        for c in (blank_c, missing_c, skipped_c, null_c, weird_c, package_c):
+            sub = CustomerSubscription.objects.get(customer=c)
+            self.assertEqual(sub.status, CustomerSubscription.Status.ACTIVE)
+
+        self.assertEqual(result.cancelled_count, 0)
+        self.assertEqual(result.due_count, 0)
+        self.assertEqual(result.manual_review_count, 6)
+        by_reason = {row.review_reason: row for row in result.manual_review_rows}
+        self.assertEqual(
+            by_reason[REVIEW_REASON_BLANK_OR_UNKNOWN_METHOD].customer_id, blank_c.pk
+        )
+        self.assertEqual(
+            by_reason[REVIEW_REASON_MISSING_PAYMENT].customer_id, missing_c.pk
+        )
+        self.assertEqual(
+            by_reason[REVIEW_REASON_SKIPPED_PAYMENT].customer_id, skipped_c.pk
+        )
+        null_row = by_reason[REVIEW_REASON_NULL_AMOUNT]
+        self.assertEqual(null_row.customer_id, null_c.pk)
+        self.assertIsNone(null_row.last_payment_amount)
+        self.assertEqual(null_row.block_days, 50)
+        self.assertEqual(
+            by_reason[REVIEW_REASON_UNRECOGNIZED_STATUS].customer_id, weird_c.pk
+        )
+        self.assertEqual(
+            by_reason[REVIEW_REASON_MISSING_PACKAGE].customer_id, package_c.pk
+        )
+        self.assertIsNone(by_reason[REVIEW_REASON_MISSING_PACKAGE].is_free_delivery)
+        self.assertEqual(len(mail.outbox), 1)
+        html_body = mail.outbox[0].alternatives[0][0]
+        self.assertIn('Manual review', html_body)
+        self.assertIn(REVIEW_REASON_NULL_AMOUNT, html_body)
+        self.assertIn('Block days', html_body)
+        self.assertIn('50', html_body)
+        self.assertIn('Review reason', html_body)
 
     def test_due_email_one_message_excludes_per_meal_and_free(self):
         free_plan = MealCategory.objects.create(
@@ -302,6 +409,8 @@ class LongMealBlockCancelServiceTests(TestCase):
         first = run_long_meal_block_cancel_pass(now_local=self.gate_now, force=True)
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(first.due_count, 2)
+        self.assertIn('due=2', mail.outbox[0].subject)
+        self.assertIn('review=0', mail.outbox[0].subject)
         body = mail.outbox[0].alternatives[0][0]
         self.assertIn('Due1', body)
         self.assertIn('Due2', body)
@@ -319,7 +428,7 @@ class LongMealBlockCancelServiceTests(TestCase):
         self.assertFalse(resumed.email_sent)
         self.assertEqual(len(mail.outbox), 0)
 
-        # Empty due list on a fresh date with only cancellable customers → no mail
+        # Empty due+review on a fresh date with only cancellable customers → no mail
         mail.outbox.clear()
         # Clear remaining blocked unpaid customers so they are not due on the next day.
         for c in (u1, u2):
@@ -347,8 +456,117 @@ class LongMealBlockCancelServiceTests(TestCase):
         )
         empty = run_long_meal_block_cancel_pass(now_local=next_now, force=True)
         self.assertEqual(empty.due_count, 0)
+        self.assertEqual(empty.manual_review_count, 0)
         self.assertEqual(len(mail.outbox), 0)
         self.assertEqual(empty.email_state, LongMealBlockCancelRun.EmailState.NOT_REQUIRED)
+
+    def test_digest_due_and_review_sections_exclude_cancelled(self):
+        free_plan = MealCategory.objects.create(
+            meal_name='Free Plan Digest',
+            total_price=Decimal('2000.00'),
+            meal_thumbnail=make_test_image('lmb_free_digest.jpg'),
+            meal_type=MealCategory.MealType.MONTHLY,
+            meal_period=MealCategory.MealPeriod.BOTH,
+            is_active=True,
+            is_subscribable=True,
+            is_free_delivery=True,
+        )
+        due_c = self._make_customer('mixdue', phone='1712000040')
+        review_c = self._make_customer('mixrev', phone='1712000041')
+        per_c = self._make_customer('mixper', phone='1712000042')
+        free_c = self._make_customer('mixfree', phone='1712000043')
+
+        self._subscribe(due_c, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        self._subscribe(review_c, method=None)
+        self._subscribe(per_c, method=CustomerSubscription.DeliveryFeeMethod.PER_MEAL)
+        self._subscribe(
+            free_c,
+            method=CustomerSubscription.DeliveryFeeMethod.MONTHLY,
+            meal=free_plan,
+        )
+        for c in (due_c, review_c, per_c, free_c):
+            self._block(c, days=46)
+        self._payment(due_c, status=DeliveryFeePayment.Status.PENDING, amount=Decimal('175.00'))
+
+        result = run_long_meal_block_cancel_pass(now_local=self.gate_now, force=True)
+
+        self.assertEqual(result.due_count, 1)
+        self.assertEqual(result.manual_review_count, 1)
+        self.assertEqual(result.cancelled_count, 2)
+        self.assertEqual(len(mail.outbox), 1)
+        msg = mail.outbox[0]
+        self.assertIn('due=1', msg.subject)
+        self.assertIn('review=1', msg.subject)
+        html_body = msg.alternatives[0][0]
+        plain = msg.body
+        self.assertIn('Mixdue', html_body)
+        self.assertIn('Mixrev', html_body)
+        self.assertIn(REVIEW_REASON_BLANK_OR_UNKNOWN_METHOD, html_body)
+        self.assertIn('175.00', plain)
+        # Due total must not include review rows; cancelled names stay out.
+        self.assertNotIn('Mixper', html_body)
+        self.assertNotIn('Mixfree', html_body)
+        self.assertNotIn('Mixrev', plain.split('Manual review')[0])
+
+    def test_review_only_digest_sent_once_then_idempotent(self):
+        r1 = self._make_customer('revonly1', phone='1712000050')
+        r2 = self._make_customer('revonly2', phone='1712000051')
+        self._subscribe(r1, method=None)
+        self._subscribe(r2, method=CustomerSubscription.DeliveryFeeMethod.MONTHLY)
+        for c in (r1, r2):
+            self._block(c, days=47)
+
+        first = run_long_meal_block_cancel_pass(now_local=self.gate_now, force=True)
+        self.assertEqual(first.due_count, 0)
+        self.assertEqual(first.manual_review_count, 2)
+        self.assertTrue(first.email_sent)
+        self.assertEqual(first.email_state, LongMealBlockCancelRun.EmailState.SENT)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('due=0', mail.outbox[0].subject)
+        self.assertIn('review=2', mail.outbox[0].subject)
+        html_body = mail.outbox[0].alternatives[0][0]
+        self.assertIn('Revonly1', html_body)
+        self.assertIn('Revonly2', html_body)
+        self.assertIn(REVIEW_REASON_BLANK_OR_UNKNOWN_METHOD, html_body)
+        self.assertIn(REVIEW_REASON_MISSING_PAYMENT, html_body)
+
+        first_log = first.as_log_dict()
+        self.assertEqual(first_log['due_count'], 0)
+        self.assertEqual(first_log['manual_review_count'], 2)
+        self.assertTrue(first_log['email_sent'])
+        self.assertEqual(first_log['email_state'], LongMealBlockCancelRun.EmailState.SENT)
+
+        mail.outbox.clear()
+        second = run_long_meal_block_cancel_pass(now_local=self.gate_now, force=True)
+        self.assertTrue(second.already_completed)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(second.email_state, LongMealBlockCancelRun.EmailState.SENT)
+
+        payload = second.as_log_dict()
+        self.assertEqual(payload['due_count'], 0)
+        self.assertEqual(payload['manual_review_count'], 2)
+        self.assertFalse(payload['email_sent'])
+        self.assertEqual(payload['email_state'], LongMealBlockCancelRun.EmailState.SENT)
+
+    def test_management_command_review_only_log_line(self):
+        customer = self._make_customer('cmdrev', phone='1712000060')
+        self._subscribe(customer, method=None)
+        self._block(customer, days=46)
+
+        from io import StringIO
+
+        out = StringIO()
+        with patch(
+            'orders.services.long_meal_block_cancel.meal_off_business_now',
+            return_value=self.gate_now,
+        ):
+            call_command('cancel_long_meal_block_subscriptions', '--force', stdout=out)
+        line = out.getvalue()
+        self.assertIn('due=0', line)
+        self.assertIn('manual_review=1', line)
+        self.assertIn('email_sent=True', line)
+        self.assertIn(f'email_state={LongMealBlockCancelRun.EmailState.SENT}', line)
+        self.assertEqual(len(mail.outbox), 1)
 
 
 @override_settings(

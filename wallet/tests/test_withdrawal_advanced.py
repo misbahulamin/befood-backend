@@ -278,10 +278,12 @@ class AdvancedWithdrawAPITests(APITestCase):
         settings_obj = OrderWalletSettings.load()
         settings_obj.meal_stop_threshold = Decimal('100.00')
         settings_obj.minimum_recharge_amount = Decimal('0.00')
+        settings_obj.min_wallet_balance_to_order = Decimal('0.00')
         settings_obj.save(
             update_fields=[
                 'meal_stop_threshold',
                 'minimum_recharge_amount',
+                'min_wallet_balance_to_order',
                 'updated_at',
             ]
         )

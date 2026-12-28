@@ -35,6 +35,8 @@ class AdminTestMealOrderSerializer(serializers.Serializer):
     delivery_window_start = serializers.CharField()
     delivery_window_end = serializers.CharField()
     address = AdminTestMealAddressSerializer()
+    address_added = serializers.BooleanField(required=False)
+    address_assigned_at = serializers.CharField(allow_null=True, required=False)
     zone = AdminTestMealZoneSerializer(allow_null=True)
     meal_price = serializers.CharField()
     box_charge = serializers.CharField()
@@ -47,9 +49,11 @@ class AdminTestMealOrderSerializer(serializers.Serializer):
     paid_at = serializers.CharField(allow_null=True)
     payment_notes = serializers.CharField(allow_blank=True)
     special_instructions = serializers.CharField(allow_blank=True)
+    confirmed_at = serializers.CharField(allow_null=True, required=False)
     created_at = serializers.CharField(allow_null=True)
     delivered_at = serializers.CharField(allow_null=True)
     cancelled_at = serializers.CharField(allow_null=True)
+    cancellation_reason = serializers.CharField(allow_blank=True, required=False)
     is_currently_active_subscriber = serializers.BooleanField()
     has_subscribed_after_test = serializers.BooleanField()
 
@@ -106,4 +110,13 @@ class AdminTestMealRecordPaymentSerializer(serializers.Serializer):
         choices=TestMealOrder.PaymentStatus.choices,
         required=False,
         help_text='When provided, applies a payment correction instead of a record.',
+    )
+
+
+class AdminTestMealCancelSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        help_text='Optional cancellation reason stored on the order.',
     )

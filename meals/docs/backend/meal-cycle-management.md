@@ -371,10 +371,12 @@ Each line **requires** `product_role`. Missing role → `400`.
 
 `GET /meals/cycle-plans/1/summary/`
 
-Returns `status`, cycle info, lines with `product_role` / `cost_per_customer` / `line_product_cost`, plus `product_cost`, `other_cost`, `profit`, `total_cost`, `per_meal_rate`, `suggested_package_price`, `published_meal_total_price`, `published_price_status`, `published_price_delta`, and (when stale) `realized_profit_margin_percent`.
+Returns `status`, cycle info, `service_days`, `expected_servings` / `main_servings_expected`, lines with `product_role` / `cost_per_customer` / `line_product_cost`, plus `product_cost`, `other_cost`, `profit`, `total_cost`, `per_meal_rate`, `suggested_package_price`, `published_meal_total_price`, `published_price_status`, `published_price_delta`, and (when stale) `realized_profit_margin_percent`.
 
 | Field | Meaning |
 | --- | --- |
+| `service_days` | Package duration days used for `expected_servings` (distinct from `cycle.cycle_days`) |
+| `expected_servings` / `main_servings_expected` | Finalize target: `service_days × periods_per_day(meal_period)` |
 | `total_cost` | Live-calculated on draft plans; snapshot on finalized plans |
 | `suggested_package_price` | Always equals `total_cost` (informational alias) |
 | `published_meal_total_price` | Current `MealCategory.total_price` — what customers pay until re-finalize |
@@ -406,6 +408,16 @@ Returns the plan with `"status": "draft"` and cleared snapshots. **Keeps** `Meal
 - When `published_price_status` is `stale`, show a warning with `published_price_delta` and label `published_meal_total_price` as **Last published**.
 - Label profit margin as **15% on product cost** (not full package margin) to match backend `profit` calculation.
 - Use `total_cost` / `suggested_package_price` as the proposed selling price on draft plans; only `finalize` publishes to customers.
+- Render expected servings with `service_days` (fallback: derive from nested `meal_type`), and surface `meal_type` + `meal_period` so operators can spot a mis-typed duration. Do not treat `cycle.cycle_days` as package service days.
+
+### 9.10 Draft correction when package duration was wrong
+
+If a draft plan’s main matrix sums to a full month but `expected_servings` is 1 or 2, the linked package is usually `meal_type=daily` by mistake:
+
+1. Confirm package `meal_type` / `meal_period`.
+2. `PATCH` the meal to `meal_type=monthly` when subscription intent applies.
+3. Re-fetch summary — `service_days` / `expected_servings` update live; **keep** existing plan lines.
+4. Finalize when main servings match. Do not rewrite published plans, subscriptions, or wallet history.
 
 ---
 
@@ -479,7 +491,7 @@ While `finalized`:
 
 ### Meal create (admin)
 
-Do **not** send `total_price`. Example fields: `meal_name`, `meal_thumbnail`, `meal_type`, `description`, `is_active`.
+Do **not** send `total_price`. Example fields: `meal_name`, `meal_thumbnail`, `meal_type` (prefer `monthly` for subscriptions; required — no silent `daily` default), `meal_period`, `description`, `is_active`.
 
 New meals start as `pricing_status: unpriced` / `total_price: null`.
 

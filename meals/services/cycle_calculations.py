@@ -8,7 +8,11 @@ from meals.models import Ingredient, MealCyclePlan, MealCyclePlanLine
 from meals.services.meal_offering import publish_meal_price_from_plan
 from meals.services.operational_cost import resolve_per_meal_operational_cost
 from meals.services.plan_roles import MAIN_ROLE
-from meals.services.pricing import calculate_meal_price, expected_servings
+from meals.services.pricing import (
+    calculate_meal_price,
+    expected_servings,
+    service_days_for_meal_type,
+)
 
 
 MONEY_PLACES = Decimal('0.01')
@@ -302,6 +306,12 @@ def build_plan_summary(plan: MealCyclePlan, *, use_snapshot: bool | None = None)
             other_cost=Decimal(totals['other_cost']),
         )
 
+    service_days = service_days_for_meal_type(
+        plan.meal_category.meal_type,
+        plan.cycle.year,
+        plan.cycle.month,
+    )
+
     return {
         'plan_id': plan.id,
         'status': plan.status,
@@ -326,6 +336,7 @@ def build_plan_summary(plan: MealCyclePlan, *, use_snapshot: bool | None = None)
         },
         'profit_percent': str(plan.profit_percent),
         'per_meal_operational_cost': str(totals['per_meal_operational_cost']),
+        'service_days': service_days,
         'main_servings_total': main_servings,
         'main_servings_expected': servings_expected,
         'expected_servings': servings_expected,

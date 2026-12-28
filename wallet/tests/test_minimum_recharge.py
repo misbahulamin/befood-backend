@@ -53,7 +53,11 @@ class MinimumRechargeTests(TestCase):
     def setUp(self):
         self.customer = _make_customer()
         OrderWalletSettings.load()
-        update_order_wallet_settings(minimum_recharge_amount=Decimal('500.00'))
+        # Align subscription + regular so legacy regular-floor tests stay first-time safe.
+        update_order_wallet_settings(
+            min_wallet_balance_to_order=Decimal('500.00'),
+            minimum_recharge_amount=Decimal('500.00'),
+        )
 
     def test_default_is_500(self):
         self.assertEqual(
@@ -70,7 +74,11 @@ class MinimumRechargeTests(TestCase):
         self.assertEqual(txn_above.status, WalletTransaction.Status.PENDING)
 
     def test_admin_update_immediate(self):
-        update_order_wallet_settings(minimum_recharge_amount=Decimal('700.00'))
+        # Raise both floors so first-time effective minimum tracks the new value.
+        update_order_wallet_settings(
+            min_wallet_balance_to_order=Decimal('700.00'),
+            minimum_recharge_amount=Decimal('700.00'),
+        )
         with self.assertRaises(RechargeBelowMinimumError):
             _recharge(self.customer, '600.00', 'min-r4')
         _, txn, _ = _recharge(self.customer, '700.00', 'min-r5')
