@@ -157,44 +157,48 @@ def issue_otp(user, purpose: str, *, force_new: bool = False) -> IssueResult:
     return IssueResult(status=IssueStatus.ISSUED, plaintext_otp=plaintext, record=record)
 
 
-def _load_candidate(user, purpose: str) -> CustomerAuthOTP | None:
-    return (
-        CustomerAuthOTP.objects.filter(user=user, purpose=purpose, consumed_at__isnull=True)
-        .order_by('-created_at')
-        .first()
-    )
-
-
-def verify_otp(user, purpose: str, code: str, *, consume: bool = False) -> CustomerAuthOTP:
+def verify_otp(user, purpose: str, code: str) -> CustomerAuthOTP:
     """
-    Verify an OTP. Does not consume unless consume=True.
-    Always re-checks hash, expiry, and attempt limits (confirm must call this independently).
+    Check an OTP without consuming it; confirm steps must call this independently.
+
+    Runs in its own durable transaction with a row lock, so call it outside
+    ``transaction.atomic()``.
     """
     normalized = (code or '').strip()
-    record = _load_candidate(user, purpose)
-    if record is None:
-        raise AuthOTPError(OTP_INVALID_MESSAGE)
-
-    now = timezone.now()
-    if record.expires_at <= now:
-        raise AuthOTPError(OTP_EXPIRED_MESSAGE)
-
-    if record.attempt_count >= record.max_attempts:
-        raise AuthOTPError(OTP_INVALID_MESSAGE)
-
-    if not codes_match(normalized, record.code_hash):
-        CustomerAuthOTP.objects.filter(pk=record.pk).update(
-            attempt_count=record.attempt_count + 1
+    error = None
+    with transaction.atomic(durable=True):
+        record = (
+            CustomerAuthOTP.objects.select_for_update()
+            .filter(user=user, purpose=purpose, consumed_at__isnull=True)
+            .order_by('-created_at')
+            .first()
         )
-        record.refresh_from_db(fields=['attempt_count'])
-        raise AuthOTPError(OTP_INVALID_MESSAGE)
-
-    if consume:
-        record.consumed_at = now
-        record.save(update_fields=['consumed_at'])
-
+        if record is None:
+            error = OTP_INVALID_MESSAGE
+        elif record.expires_at <= timezone.now():
+            error = OTP_EXPIRED_MESSAGE
+        elif record.attempt_count >= record.max_attempts:
+            error = OTP_INVALID_MESSAGE
+        elif not codes_match(normalized, record.code_hash):
+            record.attempt_count += 1
+            record.save(update_fields=['attempt_count'])
+            error = OTP_INVALID_MESSAGE
+    if error is not None:
+        raise AuthOTPError(error)
     return record
 
 
+def mark_otp_consumed(record: CustomerAuthOTP) -> None:
+    """Consume a verified OTP exactly once; safe inside the caller's transaction."""
+    consumed = CustomerAuthOTP.objects.filter(
+        pk=record.pk,
+        consumed_at__isnull=True,
+    ).update(consumed_at=timezone.now())
+    if not consumed:
+        raise AuthOTPError(OTP_INVALID_MESSAGE)
+
+
 def consume_otp(user, purpose: str, code: str) -> CustomerAuthOTP:
-    return verify_otp(user, purpose, code, consume=True)
+    record = verify_otp(user, purpose, code)
+    mark_otp_consumed(record)
+    return record

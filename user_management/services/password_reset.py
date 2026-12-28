@@ -13,8 +13,8 @@ from .auth_otp import (
     AuthOTPError,
     IssueStatus,
     PURPOSE_PASSWORD_RESET,
-    consume_otp,
     issue_otp,
+    mark_otp_consumed,
     verify_otp,
 )
 from .auth_session import revoke_all_auth_sessions
@@ -168,7 +168,7 @@ def validate_password_reset_otp(email: str, otp: str) -> str:
     if not user:
         raise AuthOTPError(PASSWORD_RESET_OTP_INVALID_MESSAGE)
     try:
-        verify_otp(user, PURPOSE_PASSWORD_RESET, otp, consume=False)
+        verify_otp(user, PURPOSE_PASSWORD_RESET, otp)
     except AuthOTPError as exc:
         if exc.message == 'OTP expired.':
             raise
@@ -186,15 +186,17 @@ def confirm_password_reset_otp(email: str, otp: str, new_password: str) -> str:
 
     validate_password(new_password, user=user)
 
-    with transaction.atomic():
-        try:
-            consume_otp(user, PURPOSE_PASSWORD_RESET, otp)
-        except AuthOTPError as exc:
-            if exc.message == 'OTP expired.':
-                raise
-            raise AuthOTPError(PASSWORD_RESET_OTP_INVALID_MESSAGE) from exc
-        user.set_password(new_password)
-        user.save(update_fields=['password'])
-        revoke_all_auth_sessions(user)
+    try:
+        # verify_otp is durable, so it runs before the transaction below.
+        record = verify_otp(user, PURPOSE_PASSWORD_RESET, otp)
+        with transaction.atomic():
+            mark_otp_consumed(record)
+            user.set_password(new_password)
+            user.save(update_fields=['password'])
+            revoke_all_auth_sessions(user)
+    except AuthOTPError as exc:
+        if exc.message == 'OTP expired.':
+            raise
+        raise AuthOTPError(PASSWORD_RESET_OTP_INVALID_MESSAGE) from exc
 
     return PASSWORD_RESET_OTP_CONFIRM_SUCCESS_MESSAGE
