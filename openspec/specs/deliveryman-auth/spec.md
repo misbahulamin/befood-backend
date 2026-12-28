@@ -66,3 +66,14 @@ The system SHALL provide a `me` endpoint for an authenticated approved Delivery 
 - **WHEN** an unauthenticated client calls the deliveryman `me` endpoint
 - **THEN** the system responds `401 Unauthorized`
 
+
+### Requirement: Delivery Man can delete their own account
+The system SHALL let an authenticated, verified Delivery Man permanently delete their account after confirming the current password. The system MUST erase the rider's personal data, revoke the auth token, unassign the rider from any delivery zone and notify admins by email. Delivery history MUST be kept without personal data. A user who also has a customer, admin or staff role MUST keep that account.
+
+#### Scenario: Successful deletion
+- **WHEN** a verified Delivery Man submits the correct current password to the deletion endpoint
+- **THEN** the system responds `204`, the old token and credentials stop working, and past deliveries remain
+
+#### Scenario: Wrong password
+- **WHEN** the submitted password is wrong
+- **THEN** the system responds `400` and changes nothing

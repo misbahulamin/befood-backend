@@ -15,6 +15,7 @@ from .delivery_views import (
     MealDeliveryPreferenceView,
 )
 from .deliveryman_views import (
+    DeliverymanAccountDeletionView,
     AdminDeliverymanViewSet,
     DeliverymanCurrentUserView,
     DeliverymanLoginView,
@@ -135,6 +136,7 @@ urlpatterns = [
         name='deliveryman-resend-verification',
     ),
     path('deliveryman/me/', DeliverymanCurrentUserView.as_view(), name='deliveryman-me'),
+    path('deliveryman/me/delete/', DeliverymanAccountDeletionView.as_view(), name='deliveryman-delete'),
     path(
         'deliveryman/deliveries/today-board/',
         DeliverymanTodayBoardView.as_view(),
