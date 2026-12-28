@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from orders.api.permissions import IsVerifiedCustomer
 from orders.api.test_meal_serializers import (
+    TestMealAssignAddressSerializer,
     TestMealCreateSerializer,
     TestMealEligibilitySerializer,
     TestMealFunnelEventSerializer,
@@ -24,14 +25,18 @@ from orders.services.test_meal import (
     TestMealNotEligibleError,
     TestMealQuotaError,
     TestMealValidationError,
+    assign_test_meal_address,
     build_test_meal_quote,
+    cancel_customer_test_meal_order,
     create_test_meal_order,
     customer_test_meal_queryset,
     eligibility_for_customer,
+    get_test_meal_default_package_id,
     ingest_funnel_event,
     list_test_meal_packages,
     quote_to_dict,
     serialize_test_meal_order,
+    serialize_test_meal_package,
 )
 
 TEST_MEAL_TAG = 'Test Meals'
@@ -48,7 +53,12 @@ def _test_meal_error_response(exc: TestMealError) -> Response:
         'detail': str(exc),
         'error_code': getattr(exc, 'code', 'TEST_MEAL_ERROR'),
     }
-    if isinstance(exc, TestMealValidationError) and exc.code == 'IDEMPOTENCY_CONFLICT':
+    if getattr(exc, 'code', None) == 'ORDER_NOT_FOUND':
+        return Response(payload, status=status.HTTP_404_NOT_FOUND)
+    if getattr(exc, 'code', None) in (
+        'IDEMPOTENCY_CONFLICT',
+        'ADDRESS_ALREADY_ASSIGNED',
+    ):
         return Response(payload, status=status.HTTP_409_CONFLICT)
     if isinstance(
         exc,
@@ -79,7 +89,29 @@ class TestMealEligibilityView(APIView):
         },
     )
     def get(self, request):
-        return Response(eligibility_for_customer(request.user.customer_profile))
+        package_public_id = request.query_params.get('package_public_id') or None
+        service_date_raw = request.query_params.get('service_date') or None
+        service_date = None
+        if service_date_raw:
+            from datetime import date as date_cls
+
+            try:
+                service_date = date_cls.fromisoformat(service_date_raw)
+            except ValueError:
+                return Response(
+                    {
+                        'detail': 'service_date must be YYYY-MM-DD.',
+                        'error_code': 'INVALID_DATE',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        return Response(
+            eligibility_for_customer(
+                request.user.customer_profile,
+                package_public_id=package_public_id,
+                service_date=service_date,
+            )
+        )
 
 
 class TestMealPackageListView(APIView):
@@ -96,12 +128,12 @@ class TestMealPackageListView(APIView):
     )
     def get(self, request):
         packages = list_test_meal_packages()
+        default_package_id = get_test_meal_default_package_id()
         data = [
-            {
-                'public_id': str(pkg.public_id),
-                'name': pkg.meal_name,
-                'meal_name': pkg.meal_name,
-            }
+            serialize_test_meal_package(
+                pkg,
+                default_package_id=default_package_id,
+            )
             for pkg in packages
         ]
         return Response(data)
@@ -226,7 +258,7 @@ class TestMealOrderListCreateView(APIView):
                 service_date=serializer.validated_data['service_date'],
                 meal_period=serializer.validated_data['meal_period'],
                 package_public_id=serializer.validated_data['package_public_id'],
-                address_public_id=serializer.validated_data['address_public_id'],
+                address_public_id=serializer.validated_data.get('address_public_id'),
                 special_instructions=serializer.validated_data.get(
                     'special_instructions', ''
                 ),
@@ -266,6 +298,71 @@ class TestMealOrderDetailView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
         return Response(serialize_test_meal_order(order))
+
+
+class TestMealOrderAddressAssignView(APIView):
+    permission_classes = [IsVerifiedCustomer]
+
+    @extend_schema(
+        tags=[TEST_MEAL_TAG],
+        summary='Assign a delivery address to a Test Meal order',
+        description=(
+            'Idempotently attaches an owned delivery address to a confirmed Test Meal '
+            'order and its linked fulfillment stop. Re-assigning the same address is a '
+            'no-op; assigning a different address after one is already set is rejected.'
+        ),
+        request=TestMealAssignAddressSerializer,
+        responses={
+            200: TestMealOrderSerializer,
+            401: OpenApiResponse(description='Authentication required'),
+            403: OpenApiResponse(description='Verified customer required'),
+            404: OpenApiResponse(description='Order not found'),
+            409: OpenApiResponse(description='Different address already assigned'),
+            422: OpenApiResponse(description='Invalid/inactive/out-of-zone address'),
+        },
+    )
+    def post(self, request, public_id):
+        serializer = TestMealAssignAddressSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            order = assign_test_meal_address(
+                request.user.customer_profile,
+                public_id,
+                serializer.validated_data['address_public_id'],
+            )
+        except TestMealError as exc:
+            return _test_meal_error_response(exc)
+        return Response(serialize_test_meal_order(order))
+
+
+class TestMealOrderCancelView(APIView):
+    permission_classes = [IsVerifiedCustomer]
+
+    @extend_schema(
+        tags=[TEST_MEAL_TAG],
+        summary='Cancel own Test Meal order before the meal-off deadline',
+        description=(
+            'Cancels a CONFIRMED or PREPARING Test Meal before the meal-period Meal OFF '
+            'deadline. Linked scheduled fulfillment stops are skipped with customer source. '
+            'Lifetime Test Meal quota accounting is unchanged (cancelled still counts).'
+        ),
+        responses={
+            200: TestMealOrderSerializer,
+            401: OpenApiResponse(description='Authentication required'),
+            403: OpenApiResponse(description='Verified customer required'),
+            404: OpenApiResponse(description='Order not found'),
+            422: OpenApiResponse(description='Non-cancellable status or deadline passed'),
+        },
+    )
+    def post(self, request, public_id):
+        try:
+            _order, payload = cancel_customer_test_meal_order(
+                request.user.customer_profile,
+                public_id,
+            )
+        except TestMealError as exc:
+            return _test_meal_error_response(exc)
+        return Response(payload)
 
 
 class TestMealFunnelEventView(APIView):

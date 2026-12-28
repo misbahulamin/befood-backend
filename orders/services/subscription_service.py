@@ -469,6 +469,17 @@ def subscribe_customer(
         customer_note=customer_note or '',
     )
     ensure_subscription_deliveries(subscription, today=started_on)
+    try:
+        from analytics.services.emit import emit_subscription_completed
+
+        emit_subscription_completed(
+            user=customer.user,
+            subscription_id=subscription.pk,
+            platform='unknown',
+            meal_period=effective_period,
+        )
+    except Exception:
+        pass
     return subscription
 
 

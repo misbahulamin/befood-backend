@@ -30,6 +30,8 @@ Dual-method delivery fees (`per_meal` | `monthly`) with admin configuration, sub
 4. Before monthly debit: `balance >= min_wallet_balance_for_fee` and `balance - fee >= next meal price`.
 5. Per-meal fee is a separate `delivery_fee_payment` wallet debit keyed by `per-meal-delivery-fee:{delivery.public_id}`.
 6. Manual admin deduct uses the same billing service (duplicate paid month rejected).
+7. **Current-month meal gate (automatic only):** debit only if the customer has at least one charged subscription meal delivery (`payment_status=charged` + linked `wallet_transaction`) whose `service_date` falls in the Asia/Dhaka billing month. Wallet recharges, delivery-fee transactions, and failed/unlinked meal rows do **not** qualify. Missing meal → keep `DeliveryFeePayment` as `PENDING` with `failure_reason=NO_CURRENT_MONTH_MEAL`, no wallet debit, no success notification; later cron runs re-evaluate after a successful meal. Manual deduct with `amount_override` bypasses this gate.
+8. **First-time monthly proration (automatic monthly only):** after existing full-fee pricing (`price_monthly_fee`), if the billed subscription is the customer’s earliest `CustomerSubscription` row (`started_on`, then `id`) and `started_on` falls in the billing month, charge `(full_amount * billable_days) / days_in_month` quantized to `0.01`, where `billable_days = days_in_month - started_on.day + 1` (inclusive through month end). Persist `full_monthly_amount`, `subscription_started_on`, `days_in_month`, `remaining_billable_days`, `daily_delivery_fee`, and `proration_applied` on `pricing_snapshot` / wallet txn metadata. Does **not** apply to per-meal method, returning subscribers (any prior subscription history), or a second subscription after a same-month package change. If `started_on` is before the billing month, charge the full fee (`proration_applied=false`).
 
 ## Cron
 
@@ -40,6 +42,7 @@ Dual-method delivery fees (`per_meal` | `monthly`) with admin configuration, sub
 ## Verify
 
 ```bash
+python manage.py test wallet.tests.test_monthly_delivery_fee_billing
 python manage.py test wallet.tests.test_delivery_fee_settings wallet.tests.test_delivery_fee
 python manage.py process_monthly_delivery_fee_billing --batch-size 10
 ```

@@ -31,11 +31,13 @@ jobs:
         run: |
           for script in scripts/cron/*.sh; do bash -n "$script"; done
           test -x scripts/cron/install_managed_cron.sh
+          test -x scripts/cron/run_aggregate_user_analytics.sh
           test -x scripts/cron/run_auto_deliver.sh
           test -x scripts/cron/run_auto_skip_low_balance_meals.sh
           test -x scripts/cron/run_cancel_long_meal_block_subscriptions.sh
           test -x scripts/cron/run_ensure_subscription_deliveries.sh
           test -x scripts/cron/run_monthly_delivery_fee_billing.sh
+          test -x scripts/cron/run_purge_user_analytics_events.sh
           test -x scripts/cron/run_support_auto_replies.sh
           test -x scripts/cron/run_unassigned_delivery_digest.sh
           test -x scripts/cron/run_wallet_threshold_check.sh

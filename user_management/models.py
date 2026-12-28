@@ -699,6 +699,19 @@ class PendingCustomerRegistration(models.Model):
     referral_client_type = models.CharField(max_length=16, blank=True, default='')
     referral_intent_created_at = models.DateTimeField(null=True, blank=True)
 
+    # Product analytics registration attribution (copied to UserRegistrationAttribution on verify).
+    registration_source = models.CharField(max_length=32, blank=True, default='unknown', db_default='unknown')
+    utm_source = models.CharField(max_length=128, blank=True, default='', db_default='')
+    utm_medium = models.CharField(max_length=128, blank=True, default='', db_default='')
+    utm_campaign = models.CharField(max_length=128, blank=True, default='', db_default='')
+    utm_term = models.CharField(max_length=128, blank=True, default='', db_default='')
+    utm_content = models.CharField(max_length=128, blank=True, default='', db_default='')
+    referral_source = models.CharField(max_length=128, blank=True, default='', db_default='')
+    first_device_os = models.CharField(max_length=64, blank=True, default='', db_default='')
+    first_app_version = models.CharField(max_length=64, blank=True, default='', db_default='')
+    first_browser = models.CharField(max_length=128, blank=True, default='', db_default='')
+    first_installation_id = models.UUIDField(null=True, blank=True)
+
     otp_code_hash = models.CharField(max_length=64, blank=True, default='')
     otp_created_at = models.DateTimeField(null=True, blank=True)
     otp_expires_at = models.DateTimeField(null=True, blank=True, db_index=True)

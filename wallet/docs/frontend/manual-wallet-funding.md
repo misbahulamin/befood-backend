@@ -64,8 +64,13 @@ Returns dual-bucket balances and thresholds. Important fields:
 | `commission_balance` | Non-withdrawable commission |
 | `meal_stop_threshold` | From order wallet settings |
 | `withdrawable_balance` | **Maximum withdrawable** — active: `max(0, recharge − meal_stop_threshold)`; no active sub: `max(0, recharge − finalized_meal_liability)` |
+| `minimum_recharge_amount` | Admin regular Minimum Recharge Amount |
+| `is_first_time_recharge` | No completed provider recharge yet |
+| `effective_minimum_recharge_amount` | Client validation floor (first-time = Subscription Minimum) |
 
 Do **not** hardcode `wallet_balance − meal_stop_threshold` on the client. After cancel, threshold no longer applies; reserved liability uses the same meal charge prices as delivery charging.
+
+Recharge validation: use `effective_minimum_recharge_amount`. `RECHARGE_BELOW_MINIMUM` responses report that effective floor in `minimum_recharge_amount`. Details: [`first-time-minimum-recharge.md`](./first-time-minimum-recharge.md).
 
 ### `POST /wallet/withdraw/`
 

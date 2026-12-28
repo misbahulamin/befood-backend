@@ -88,6 +88,7 @@ CONFIRMED_ACTIVITY_EVENT_TYPES = frozenset(
         'order_created',
         'order_status_changed',
         'guest_meal_ordered',
+        'product_analytics_event',
     }
 )
 
@@ -1070,6 +1071,30 @@ def build_activity_events(customer: CustomerProfile, *, limit: int = 200) -> lis
                 },
             }
         )
+
+    try:
+        from analytics.models import UserActivityEvent
+
+        for product_event in (
+            UserActivityEvent.objects.filter(customer=customer)
+            .order_by('-occurred_at')[:limit]
+        ):
+            events.append(
+                {
+                    'event_type': 'product_analytics_event',
+                    'occurred_at': product_event.occurred_at,
+                    'summary': f'Product event: {product_event.event_name}',
+                    'refs': {
+                        'event_id': str(product_event.event_id),
+                        'event_name': product_event.event_name,
+                        'platform': product_event.platform,
+                        'event_source': product_event.event_source,
+                    },
+                }
+            )
+    except Exception:
+        # Analytics app optional at import time; never break CRM activity feed.
+        pass
 
     events = [e for e in events if e['event_type'] in CONFIRMED_ACTIVITY_EVENT_TYPES]
     events.sort(key=lambda item: item['occurred_at'], reverse=True)

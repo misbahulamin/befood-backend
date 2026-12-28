@@ -28,9 +28,17 @@ def _set_meal_stop_threshold(amount: Decimal) -> None:
 
 
 def _set_minimum_recharge_amount(amount: Decimal) -> None:
+    """Align subscription + regular floors so first-time effective minimum matches."""
     settings_obj = OrderWalletSettings.load()
     settings_obj.minimum_recharge_amount = amount
-    settings_obj.save(update_fields=['minimum_recharge_amount', 'updated_at'])
+    settings_obj.min_wallet_balance_to_order = amount
+    settings_obj.save(
+        update_fields=[
+            'minimum_recharge_amount',
+            'min_wallet_balance_to_order',
+            'updated_at',
+        ]
+    )
 
 
 def _ensure_active_subscription(profile) -> None:
@@ -173,6 +181,10 @@ class WalletAPITests(APITestCase):
 
     def test_get_wallet_creates_zero_balance(self):
         _set_meal_stop_threshold(Decimal('200.00'))
+        # Restore subscription floor for this assertion (setUp zeros it with recharge min).
+        settings_obj = OrderWalletSettings.load()
+        settings_obj.min_wallet_balance_to_order = Decimal('500.00')
+        settings_obj.save(update_fields=['min_wallet_balance_to_order', 'updated_at'])
         self.assertFalse(Wallet.objects.filter(customer=self.profile).exists())
         response = self.client.get(self.wallet_url)
         self.assertEqual(response.status_code, 200)
@@ -183,6 +195,9 @@ class WalletAPITests(APITestCase):
         self.assertEqual(response.data['low_balance_reminder_threshold'], '300.00')
         self.assertEqual(response.data['meal_stop_threshold'], '200.00')
         self.assertEqual(response.data['withdrawable_balance'], '0.00')
+        self.assertTrue(response.data['is_first_time_recharge'])
+        self.assertEqual(response.data['effective_minimum_recharge_amount'], '500.00')
+        self.assertEqual(response.data['minimum_recharge_amount'], '0.00')
         self.assertIn('public_id', response.data)
         self.assertNotIn('id', response.data)
 

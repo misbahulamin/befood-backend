@@ -101,12 +101,25 @@ Authorization: Token ...
   "currency": "BDT",
   "status": "active",
   "min_wallet_balance_to_order": "500.00",
+  "minimum_recharge_amount": "1000.00",
+  "is_first_time_recharge": true,
+  "effective_minimum_recharge_amount": "500.00",
   "created_at": "2026-07-27T10:00:00.000000+06:00",
   "updated_at": "2026-07-27T10:00:00.000000+06:00"
 }
 ```
 
 `min_wallet_balance_to_order` is the admin-configured floor required before placing a meal package order (eligibility only — order create does not debit the wallet). See [`orders/docs/frontend/order-eligibility-wallet-min-balance.md`](../../orders/docs/frontend/order-eligibility-wallet-min-balance.md).
+
+**First-time recharge fields (additive):**
+
+| Field | Meaning |
+|-------|---------|
+| `minimum_recharge_amount` | Admin **regular** Minimum Recharge Amount |
+| `is_first_time_recharge` | `true` when the wallet has no completed `type=recharge` |
+| `effective_minimum_recharge_amount` | Floor clients must validate against (Subscription Minimum when first-time, else regular) |
+
+Validate recharge UI against `effective_minimum_recharge_amount` (fallback: `minimum_recharge_amount`). Show first-time bilingual copy only when `is_first_time_recharge` is true. See [`first-time-minimum-recharge.md`](./first-time-minimum-recharge.md).
 
 ### POST recharge
 

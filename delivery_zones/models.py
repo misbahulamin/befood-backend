@@ -176,3 +176,54 @@ class DeliverySubLocation(PublicIdMixin, TimeStampedModel):
 
     def __str__(self):
         return f'{self.name} @ {self.location.name} (P{self.priority})'
+
+
+class UnassignedDeliveryDigestRun(models.Model):
+    """Ledger for one unassigned-delivery digest send per service date + meal period."""
+
+    class MealPeriod(models.TextChoices):
+        LUNCH = 'lunch', 'Lunch'
+        DINNER = 'dinner', 'Dinner'
+
+    class Status(models.TextChoices):
+        RUNNING = 'running', 'Running'
+        COMPLETED = 'completed', 'Completed'
+        FAILED = 'failed', 'Failed'
+
+    service_date = models.DateField(
+        help_text='Business service date (meal-off timezone) this digest covers.',
+    )
+    meal_period = models.CharField(
+        max_length=10,
+        choices=MealPeriod.choices,
+        help_text='lunch or dinner period for this digest pass.',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.RUNNING,
+        db_index=True,
+    )
+    candidate_count = models.PositiveIntegerField(default=0)
+    email_sent = models.BooleanField(default=False)
+    error_text = models.TextField(blank=True, default='')
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-service_date', 'meal_period']
+        verbose_name = 'Unassigned delivery digest run'
+        verbose_name_plural = 'Unassigned delivery digest runs'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['service_date', 'meal_period'],
+                name='unique_unassigned_digest_run_date_period',
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f'UnassignedDeliveryDigestRun {self.service_date} {self.meal_period} '
+            f'status={self.status}'
+        )

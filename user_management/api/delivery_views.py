@@ -74,6 +74,14 @@ def _map_place_error(exc: DeliveryPlaceError):
         )
     if exc.code == 'in_use':
         raise ValidationError({'detail': [str(exc)]}) from exc
+    if exc.code == 'validation':
+        message = str(exc)
+        lowered = message.lower()
+        if 'label' in lowered:
+            raise ValidationError({'label': [message]}) from exc
+        if 'full address' in lowered or 'full_address' in lowered:
+            raise ValidationError({'full_address': [message]}) from exc
+        raise ValidationError({'detail': [message]}) from exc
     raise ValidationError({'detail': [str(exc)]}) from exc
 
 

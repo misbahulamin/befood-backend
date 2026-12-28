@@ -108,11 +108,24 @@ def deactivate_device_token_by_value(token: str) -> bool:
     normalized = normalize_token(token)
     if not normalized:
         return False
-    updated = DeviceToken.objects.filter(token=normalized, is_active=True).update(
-        is_active=False,
-        updated_at=timezone.now(),
-    )
-    return updated > 0
+    device = DeviceToken.objects.filter(token=normalized, is_active=True).first()
+    if device is None:
+        return False
+    device.is_active = False
+    device.save(update_fields=['is_active', 'updated_at'])
+    try:
+        from analytics.services.installations import mark_possibly_uninstalled_from_fcm
+
+        # Weak uninstall signal only — never confirmed_removal from FCM alone.
+        mark_possibly_uninstalled_from_fcm(device_token=device)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            'Analytics FCM uninstall signal failed for device_token_id=%s',
+            device.pk,
+        )
+    return True
 
 
 def deactivate_all_user_device_tokens(user) -> int:
