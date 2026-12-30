@@ -781,6 +781,20 @@ class GuestMealOrderTests(APITestCase):
         self.assertEqual(usage.data['order_window']['timezone'], 'Asia/Dhaka')
         self.assertIn('periods', usage.data['order_window'])
 
+    def test_usage_order_window_describes_requested_date(self):
+        requested = (self.today + timedelta(days=3)).isoformat()
+        usage = self.client.get('/api/v1/guest-meals/usage/', {'service_date': requested})
+        self.assertEqual(usage.status_code, status.HTTP_200_OK)
+        window = usage.data['order_window']
+        self.assertEqual(window['service_date'], requested)
+        self.assertTrue(window['periods'])
+        for period in window['periods']:
+            self.assertTrue(period['deadline_at'].startswith(requested))
+
+        invalid = self.client.get('/api/v1/guest-meals/usage/', {'service_date': 'tomorrow'})
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid.data['error_code'], 'INVALID_DATE')
+
 
 @override_settings(
     MEDIA_ROOT='test_media',

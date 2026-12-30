@@ -1,3 +1,5 @@
+from datetime import date
+
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
@@ -62,10 +64,21 @@ class GuestMealUsageView(APIView):
         summary='Guest meal monthly usage',
         description=(
             'Returns the authenticated customer\'s countable guest meal quantity for the '
-            'current Asia/Dhaka calendar month, plus configured monthly_limit and remaining.'
+            'current Asia/Dhaka calendar month, plus configured monthly_limit and remaining. '
+            'order_window.periods describe service_date, or the default date when omitted.'
         ),
+        parameters=[
+            OpenApiParameter(
+                name='service_date',
+                type=date,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description='Date to describe in order_window.periods (YYYY-MM-DD).',
+            ),
+        ],
         responses={
             200: GuestMealUsageSerializer,
+            400: OpenApiResponse(description='Invalid service_date'),
             401: OpenApiResponse(description='Authentication required'),
             403: OpenApiResponse(description='Verified customer required'),
         },
@@ -83,7 +96,25 @@ class GuestMealUsageView(APIView):
         ],
     )
     def get(self, request):
-        return Response(guest_usage_summary(request.user.customer_profile))
+        service_date = None
+        service_date_raw = request.query_params.get('service_date')
+        if service_date_raw:
+            try:
+                service_date = date.fromisoformat(service_date_raw)
+            except ValueError:
+                return Response(
+                    {
+                        'detail': 'service_date must be YYYY-MM-DD.',
+                        'error_code': 'INVALID_DATE',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        return Response(
+            guest_usage_summary(
+                request.user.customer_profile,
+                service_date=service_date,
+            )
+        )
 
 
 class GuestMealPreviewView(APIView):

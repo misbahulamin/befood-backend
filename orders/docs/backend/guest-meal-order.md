@@ -33,7 +33,7 @@ Auth: verified customer JWT/token. Scope is always the authenticated customer.
 
 | Method | Path | Side effects |
 |--------|------|----------------|
-| `GET` | `/api/v1/guest-meals/usage/` | None (includes nested `order_window`) |
+| `GET` | `/api/v1/guest-meals/usage/` | None (includes nested `order_window`; optional `service_date` query param) |
 | `POST` | `/api/v1/guest-meals/preview/` | None (quote only) |
 | `POST` | `/api/v1/guest-meals/` | Debit + create |
 | `GET` | `/api/v1/guest-meals/` | Paginated list |
@@ -74,6 +74,7 @@ Clients MUST NOT send prices, balances, subscription ids, or monthly used counts
     "business_date": "2026-09-30",
     "default_service_date": "2026-09-30",
     "default_meal_period": "lunch",
+    "service_date": "2026-09-30",
     "periods": [],
     "is_empty": false,
     "empty_reason_code": null,
