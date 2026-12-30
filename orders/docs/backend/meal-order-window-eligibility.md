@@ -19,7 +19,7 @@ Subscription meal-off still uses `is_past_meal_cutoff` (`now > deadline`). Test/
 | Product | Method | Path | Notes |
 |---------|--------|------|-------|
 | Test Meal | `GET` | `/api/v1/test-meals/eligibility/` | Optional `package_public_id`, `service_date` query params |
-| Guest Meal | `GET` | `/api/v1/guest-meals/usage/` | Uses active subscription package + allowed periods |
+| Guest Meal | `GET` | `/api/v1/guest-meals/usage/` | Optional `service_date` query param. Uses active subscription package + allowed periods |
 
 ## `order_window` shape
 
@@ -29,6 +29,7 @@ Subscription meal-off still uses `is_past_meal_cutoff` (`now > deadline`). Test/
   "business_date": "2026-12-17",
   "default_service_date": "2026-12-17",
   "default_meal_period": "dinner",
+  "service_date": "2026-12-17",
   "periods": [
     {
       "period": "lunch",
@@ -54,6 +55,8 @@ Subscription meal-off still uses `is_past_meal_cutoff` (`now > deadline`). Test/
 }
 ```
 
+`service_date` is the date that `periods` describe: the requested date, or the default date when none was requested. Never apply `periods` to another date.
+
 ### Period `reason_code` values
 
 | Code | Meaning |
@@ -77,8 +80,9 @@ When both periods for today are closed and no future published orderable date ex
 1. Call eligibility/usage on screen open.
 2. Preselect `default_service_date` + `default_meal_period` (do not hardcode “tomorrow”).
 3. Disable Lunch/Dinner from `periods[].is_open` and show `message_bn` / `message_en`.
-4. Live-refresh or local-timer disable when `deadline_at` elapses; then re-fetch eligibility.
-5. Create/confirm always re-validates on the server (`CUTOFF_PASSED` if closed).
+4. When the customer picks another date, re-fetch with `service_date=<picked date>`. Until it arrives, treat the periods as unknown (open); quote/create still validates.
+5. Live-refresh or local-timer disable when `deadline_at` elapses; then re-fetch eligibility.
+6. Create/confirm always re-validates on the server (`CUTOFF_PASSED` if closed).
 
 ## Related
 

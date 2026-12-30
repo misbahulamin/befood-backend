@@ -128,6 +128,8 @@ class OrderWindowEligibility:
     empty_reason_code: str | None
     empty_message_en: str | None
     empty_message_bn: str | None
+    # Date that ``periods`` describe; flags never apply to any other date.
+    service_date: date | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -137,6 +139,7 @@ class OrderWindowEligibility:
                 self.default_service_date.isoformat() if self.default_service_date else None
             ),
             'default_meal_period': self.default_meal_period,
+            'service_date': self.service_date.isoformat() if self.service_date else None,
             'periods': [p.to_dict() for p in self.periods],
             'is_empty': self.is_empty,
             'empty_reason_code': self.empty_reason_code,
@@ -305,6 +308,7 @@ def build_order_window_eligibility(
         empty_reason_code=empty_code,
         empty_message_en=empty_en,
         empty_message_bn=empty_bn,
+        service_date=display_date,
     )
 
 

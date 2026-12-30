@@ -27,6 +27,10 @@ class MealOrderWindowSerializer(serializers.Serializer):
     business_date = serializers.CharField()
     default_service_date = serializers.CharField(allow_null=True)
     default_meal_period = serializers.CharField(allow_null=True)
+    service_date = serializers.CharField(
+        allow_null=True,
+        help_text='Date that periods describe.',
+    )
     periods = MealOrderPeriodWindowSerializer(many=True)
     is_empty = serializers.BooleanField()
     empty_reason_code = serializers.CharField(allow_null=True)

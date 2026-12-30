@@ -149,3 +149,25 @@ class MealOrderWindowDefaultSelectionTests(SimpleTestCase):
         self.assertIsNone(result.default_service_date)
         self.assertIsNone(result.default_meal_period)
         self.assertEqual(result.empty_reason_code, 'NO_ORDERABLE_WINDOW')
+
+    def test_requested_date_has_its_own_period_flags(self):
+        """After today's lunch cutoff, tomorrow's lunch is still open."""
+        now = datetime(2026, 12, 30, 11, 35, 0, tzinfo=self.tz)
+
+        today = build_order_window_eligibility(
+            now=now,
+            settings_obj=self.settings_obj,
+            is_published=self.always_published,
+        ).to_dict()
+        tomorrow = build_order_window_eligibility(
+            now=now,
+            settings_obj=self.settings_obj,
+            is_published=self.always_published,
+            service_date=date(2026, 12, 31),
+        ).to_dict()
+
+        self.assertEqual(today['service_date'], '2026-12-30')
+        self.assertEqual([p['is_open'] for p in today['periods']], [False, True])
+        self.assertEqual(tomorrow['service_date'], '2026-12-31')
+        self.assertEqual([p['is_open'] for p in tomorrow['periods']], [True, True])
+        self.assertEqual(tomorrow['default_service_date'], '2026-12-30')
