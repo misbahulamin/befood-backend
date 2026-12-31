@@ -2,6 +2,11 @@ from .base import *
 import os
 
 DEBUG = False
+
+# The SSLCOMMERZ integration talks to the sandbox only, where a test card credits a wallet
+# without real money. It must stay off in production until a live mode is built and approved.
+SSLCOMMERZ_ENABLED = False
+
 # ALLOWED_HOSTS = config('DJANGO_ALLOWED_HOSTS', default='', cast=Csv())
 ALLOWED_HOSTS = [
     "befood.com.bd",

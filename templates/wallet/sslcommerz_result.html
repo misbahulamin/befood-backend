@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>BeFood</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff7ed;
+           color: #1f2937; font: 16px/1.6 "Hind Siliguri", system-ui, sans-serif; }
+    main { max-width: 22rem; padding: 2rem 1.5rem; text-align: center; }
+    h1 { margin: 0 0 .5rem; font-size: 1.4rem; }
+    p { margin: .5rem 0; }
+    .hint { margin-top: 1.5rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main data-state="{{ state }}">
+    {% if state == 'completed' %}
+      <h1>পেমেন্ট সফল হয়েছে</h1>
+      <p>৳{{ session.amount }} আপনার ওয়ালেটে যোগ হয়েছে।</p>
+      <p lang="en">Payment successful. Your wallet has been recharged.</p>
+    {% elif state == 'cancelled' %}
+      <h1>পেমেন্ট বাতিল হয়েছে</h1>
+      <p>ওয়ালেট রিচার্জ হয়নি।</p>
+      <p lang="en">Payment cancelled. Your wallet was not recharged.</p>
+    {% elif state == 'failed' %}
+      <h1>পেমেন্ট সফল হয়নি</h1>
+      <p>ওয়ালেট রিচার্জ হয়নি। আবার চেষ্টা করুন।</p>
+      <p lang="en">Payment failed. Your wallet was not recharged.</p>
+    {% else %}
+      <h1>পেমেন্ট যাচাই হচ্ছে</h1>
+      <p>ফলাফল অ্যাপে দেখা যাবে।</p>
+      <p lang="en">We are checking your payment. See the result in the app.</p>
+    {% endif %}
+    <p class="hint">এই পেজটি বন্ধ করে BeFood অ্যাপে ফিরে যান।<br>
+      <span lang="en">Close this page to return to the BeFood app.</span></p>
+  </main>
+</body>
+</html>

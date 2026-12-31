@@ -352,6 +352,7 @@ class WalletTransaction(PublicIdMixin, TimeStampedModel):
         BKASH = 'bkash', 'bKash'
         NAGAD = 'nagad', 'Nagad'
         BANK = 'bank', 'Bank'
+        SSLCOMMERZ = 'sslcommerz', 'SSLCOMMERZ'
 
     PROVIDER_RECHARGE_METHODS = (Method.BKASH, Method.NAGAD, Method.BANK)
 
@@ -476,6 +477,92 @@ class WalletTransaction(PublicIdMixin, TimeStampedModel):
 
     def __str__(self):
         return f'{self.type} {self.direction} {self.amount} ({self.public_id})'
+
+
+class GatewayRechargeSession(PublicIdMixin, TimeStampedModel):
+    """
+    One attempt to recharge a wallet through a hosted payment page.
+
+    A ledger row exists only after the gateway's own API confirmed the payment, so an
+    unpaid attempt never appears among the manual requests that admins approve.
+    """
+
+    class Status(models.TextChoices):
+        INITIATED = 'initiated', 'Initiated'
+        PENDING = 'pending', 'Pending'
+        COMPLETED = 'completed', 'Completed'
+        FAILED = 'failed', 'Failed'
+        CANCELLED = 'cancelled', 'Cancelled'
+        EXPIRED = 'expired', 'Expired'
+        REVIEW = 'review', 'Held for review'
+
+    wallet = models.ForeignKey(
+        Wallet,
+        on_delete=models.CASCADE,
+        related_name='gateway_recharge_sessions',
+    )
+    tran_id = models.CharField(
+        max_length=30,
+        unique=True,
+        help_text='Our unguessable transaction id, sent to the gateway.',
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))],
+    )
+    currency = models.CharField(max_length=3, default='BDT')
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.INITIATED,
+        db_index=True,
+    )
+    is_sandbox = models.BooleanField(default=True)
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True)
+    gateway_session_key = models.CharField(max_length=255, blank=True, default='')
+    gateway_url = models.URLField(max_length=1000, blank=True, default='')
+    val_id = models.CharField(max_length=100, blank=True, default='')
+    failure_reason = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text='Machine-readable reason for failed, expired and review sessions.',
+    )
+    gateway_data = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='Allow-listed fields of the validated gateway response.',
+    )
+    wallet_transaction = models.OneToOneField(
+        WalletTransaction,
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name='gateway_recharge_session',
+    )
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['wallet', 'idempotency_key'],
+                condition=Q(idempotency_key__isnull=False),
+                name='gateway_recharge_unique_idempotency',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(status='completed', wallet_transaction__isnull=False)
+                    | (~Q(status='completed') & Q(wallet_transaction__isnull=True))
+                ),
+                name='gateway_recharge_completed_has_txn',
+            ),
+        ]
+
+    def __str__(self):
+        return f'GatewayRecharge {self.tran_id} {self.amount} ({self.status})'
 
 
 class DeliveryFeePayment(PublicIdMixin, TimeStampedModel):

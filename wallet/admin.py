@@ -4,6 +4,7 @@ from wallet.models import (
     DeliveryFeePayment,
     DeliveryFeePricingTier,
     DeliveryFeeSettings,
+    GatewayRechargeSession,
     Wallet,
     WalletTransaction,
     WithdrawalMethodSettings,
@@ -205,6 +206,34 @@ class DeliveryFeePaymentAdmin(admin.ModelAdmin):
     ordering = ('-payment_year', '-payment_month', '-created_at')
 
     def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(GatewayRechargeSession)
+class GatewayRechargeSessionAdmin(admin.ModelAdmin):
+    """Read-only: the state follows the payment gateway and the ledger."""
+
+    list_display = (
+        'tran_id',
+        'wallet',
+        'amount',
+        'status',
+        'failure_reason',
+        'is_sandbox',
+        'created_at',
+        'completed_at',
+    )
+    list_filter = ('status', 'is_sandbox')
+    search_fields = ('tran_id', 'val_id', 'public_id', 'wallet__customer__user__email')
+    ordering = ('-created_at',)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):

@@ -288,6 +288,19 @@ WALLET_MANUAL_FUNDING_ENABLED = config(
     cast=bool,
 )
 
+# SSLCOMMERZ hosted checkout for wallet recharge. Sandbox only: test cards pay with no real
+# money, so prod.py keeps this off whatever the environment says.
+SSLCOMMERZ_ENABLED = config('SSLCOMMERZ_ENABLED', default=False, cast=bool)
+SSLCOMMERZ_STORE_ID = config('SSLCOMMERZ_STORE_ID', default='')
+SSLCOMMERZ_STORE_PASS = config('SSLCOMMERZ_STORE_PASS', default='')
+# Address of this backend as the customer's browser reaches it.
+SSLCOMMERZ_CALLBACK_BASE_URL = config(
+    'SSLCOMMERZ_CALLBACK_BASE_URL',
+    default='http://localhost:8000',
+)
+# Public HTTPS address for server-to-server IPN. Blank: same as the callback address.
+SSLCOMMERZ_IPN_BASE_URL = config('SSLCOMMERZ_IPN_BASE_URL', default='')
+
 # Debit customer wallet when an order delivery is marked delivered.
 MEAL_DELIVERY_WALLET_CHARGE_ENABLED = config(
     'MEAL_DELIVERY_WALLET_CHARGE_ENABLED',

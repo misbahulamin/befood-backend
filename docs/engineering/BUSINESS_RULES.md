@@ -10,6 +10,8 @@ this file yet; where they differ, ask the owner.
 - Commission can be spent on meals but cannot be withdrawn.
 - **Recharge:** the customer pays by bKash, Nagad or bank and submits the unique transaction id.
   An admin approves it, and only then is the wallet credited. Minimum 500 BDT (*default*).
+- **Online recharge (SSLCOMMERZ sandbox, off in production):** credited automatically, once, after the
+  gateway confirms the exact amount. See `wallet/docs/backend/sslcommerz-sandbox-recharge.md`.
 - **Withdrawal:** the request reserves the gross amount at once. Approval pays out and debits the
   admin wallet by the net payout. Rejection returns the reserved amount.
 - **Withdrawable amount:** with an active subscription, recharge balance minus the meal-stop

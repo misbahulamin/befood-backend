@@ -558,8 +558,15 @@ def request_withdraw(
 
 
 @transaction.atomic
-def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransaction:
+def approve_recharge(
+    txn: WalletTransaction,
+    *,
+    reviewed_by,
+    enforce_minimum: bool = True,
+) -> WalletTransaction:
     """Approve pending recharge: credit customer + Admin Wallet custody.
+
+    ``enforce_minimum=False`` is only for money that a gateway has already collected.
 
     Attaches transient ``meal_service_restored`` (bool) from meal-stop resume
     evaluation for the admin approve API response.
@@ -579,7 +586,7 @@ def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
     regular_minimum = Decimal(
         get_order_wallet_settings().minimum_recharge_amount
     ).quantize(Decimal('0.01'))
-    if locked_txn.amount < regular_minimum:
+    if enforce_minimum and locked_txn.amount < regular_minimum:
         has_completed_recharge = WalletTransaction.objects.filter(
             wallet_id=wallet.pk,
             type=WalletTransaction.Type.RECHARGE,
@@ -644,6 +651,51 @@ def approve_recharge(txn: WalletTransaction, *, reviewed_by) -> WalletTransactio
     except Exception:
         pass
     return locked_txn
+
+
+@transaction.atomic
+def complete_gateway_recharge(
+    wallet: Wallet,
+    amount,
+    *,
+    method: str,
+    external_ref: str,
+    idempotency_key: str,
+    metadata: Optional[dict] = None,
+) -> WalletTransaction:
+    """
+    Credit a recharge that a payment gateway has collected and confirmed.
+
+    Runs the same completion as an admin approval (custody, invoice, meal resume, fee
+    retry, notification). The caller must have validated the payment with the gateway.
+    Idempotent per wallet and key.
+    """
+    amount = validate_amount(amount)
+    if not idempotency_key:
+        raise InvalidAmountError('idempotency_key is required.')
+    locked = Wallet.objects.select_for_update().get(pk=wallet.pk)
+    existing = _lookup_idempotent(
+        locked,
+        idempotency_key,
+        txn_type=WalletTransaction.Type.RECHARGE,
+        amount=amount,
+        method=method,
+        external_ref=external_ref,
+    )
+    if existing is not None:
+        return existing
+    txn = WalletTransaction.objects.create(
+        wallet=locked,
+        type=WalletTransaction.Type.RECHARGE,
+        direction=WalletTransaction.Direction.CREDIT,
+        amount=amount,
+        status=WalletTransaction.Status.PENDING,
+        method=method,
+        external_ref=external_ref,
+        idempotency_key=idempotency_key,
+        metadata=metadata or {},
+    )
+    return approve_recharge(txn, reviewed_by=None, enforce_minimum=False)
 
 
 @transaction.atomic

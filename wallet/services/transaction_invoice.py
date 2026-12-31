@@ -123,6 +123,10 @@ def build_invoice_context(txn: WalletTransaction) -> dict[str, Any]:
         'payment_reference': (txn.external_ref or '').strip(),
         'transaction_public_id': str(txn.public_id),
         'line_title': 'Wallet recharge',
-        'line_description': 'Customer wallet top-up (manual verification)',
+        'line_description': (
+            'Customer wallet top-up (online payment)'
+            if txn.method == WalletTransaction.Method.SSLCOMMERZ
+            else 'Customer wallet top-up (manual verification)'
+        ),
         'wallet_transaction': txn,
     }

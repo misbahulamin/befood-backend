@@ -6,6 +6,14 @@ from wallet.api.withdrawal_views import (
     WalletWithdrawPreviewView,
 )
 
+from wallet.api.sslcommerz_views import (
+    SslcommerzCallbackView,
+    SslcommerzConfigView,
+    SslcommerzIpnView,
+    SslcommerzSessionCreateView,
+    SslcommerzSessionDetailView,
+)
+
 from .views import (
     WalletDetailView,
     WalletRechargeView,
@@ -26,6 +34,31 @@ withdraw_preview = WalletWithdrawPreviewView.as_view()
 urlpatterns = [
     path('', WalletDetailView.as_view(), name='wallet-detail'),
     path('recharge/', recharge, name='wallet-recharge'),
+    path(
+        'recharge/sslcommerz/',
+        SslcommerzConfigView.as_view(),
+        name='wallet-sslcommerz-config',
+    ),
+    path(
+        'recharge/sslcommerz/sessions/',
+        SslcommerzSessionCreateView.as_view(),
+        name='wallet-sslcommerz-session-create',
+    ),
+    path(
+        'recharge/sslcommerz/sessions/<uuid:public_id>/',
+        SslcommerzSessionDetailView.as_view(),
+        name='wallet-sslcommerz-session-detail',
+    ),
+    path(
+        'recharge/sslcommerz/ipn/',
+        SslcommerzIpnView.as_view(),
+        name='wallet-sslcommerz-ipn',
+    ),
+    re_path(
+        r'^recharge/sslcommerz/callback/(?P<outcome>success|fail|cancel)/$',
+        SslcommerzCallbackView.as_view(),
+        name='wallet-sslcommerz-callback',
+    ),
     path('withdraw/', withdraw, name='wallet-withdraw'),
     path('withdraw/preview/', withdraw_preview, name='wallet-withdraw-preview'),
     path(
