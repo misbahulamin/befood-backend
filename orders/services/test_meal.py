@@ -22,6 +22,7 @@ from orders.models import (
 )
 from orders.services.delivery_address import snapshot_fields_from_place
 from orders.services.meal_off import meal_off_deadline
+from delivery_schedules.services.catalog import get_public_delivery_schedules
 from orders.services.meal_order_window import (
     build_order_window_eligibility,
     is_order_window_closed,
@@ -34,7 +35,8 @@ from user_management.models import CustomerDeliveryPlace, CustomerProfile
 MONEY = Decimal('0.01')
 CURRENCY = 'BDT'
 
-DELIVERY_WINDOWS = {
+# Used only when the admin's delivery schedule has no active Lunch or Dinner entry.
+DEFAULT_DELIVERY_WINDOWS = {
     TestMealOrder.MealPeriod.LUNCH: (time(11, 0), time(14, 0)),
     TestMealOrder.MealPeriod.DINNER: (time(19, 30), time(22, 30)),
 }
@@ -177,7 +179,11 @@ def parse_test_meal_period(raw: str) -> str:
 
 
 def delivery_window_for(meal_period: str) -> tuple[time, time]:
-    return DELIVERY_WINDOWS[meal_period]
+    """Window from the admin's delivery schedule, as shown on the website and in the app."""
+    schedule = get_public_delivery_schedules().filter(name__iexact=meal_period).first()
+    if schedule is None:
+        return DEFAULT_DELIVERY_WINDOWS[meal_period]
+    return schedule.start_time, schedule.end_time
 
 
 def lifetime_quota_used(customer: CustomerProfile, *, exclude_pk: int | None = None) -> int:
@@ -315,14 +321,9 @@ def eligibility_for_customer(
         'message_en': message_en,
         'currency': CURRENCY,
         'delivery_windows': {
-            'lunch': {
-                'start': DELIVERY_WINDOWS[TestMealOrder.MealPeriod.LUNCH][0].strftime('%H:%M'),
-                'end': DELIVERY_WINDOWS[TestMealOrder.MealPeriod.LUNCH][1].strftime('%H:%M'),
-            },
-            'dinner': {
-                'start': DELIVERY_WINDOWS[TestMealOrder.MealPeriod.DINNER][0].strftime('%H:%M'),
-                'end': DELIVERY_WINDOWS[TestMealOrder.MealPeriod.DINNER][1].strftime('%H:%M'),
-            },
+            period: {'start': start.strftime('%H:%M'), 'end': end.strftime('%H:%M')}
+            for period in ('lunch', 'dinner')
+            for start, end in [delivery_window_for(period)]
         },
         'order_window': order_window.to_dict(),
         **nav,
