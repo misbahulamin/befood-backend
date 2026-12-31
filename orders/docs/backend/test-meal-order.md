@@ -127,7 +127,9 @@ total = meal_price + box_charge
 
 Snapshots: `meal_price`, `box_charge`, `total_price`, `currency=BDT`.
 
-Delivery windows (Asia/Dhaka local): lunch `11:00`–`14:00`, dinner `19:30`–`22:30`.
+Delivery windows (Asia/Dhaka local) come from the active `Lunch` and `Dinner` entries in the admin's delivery schedule
+(`delivery_schedules`). Without an active entry, lunch is `11:00`–`14:00` and dinner `19:30`–`22:30`. An order keeps
+the window it was created with.
 
 ### Eligibility reasons
 

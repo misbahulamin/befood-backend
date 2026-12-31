@@ -1,6 +1,6 @@
 """Tests for lifetime Test Meal ordering (non-subscribers, manual payment)."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
@@ -14,6 +14,7 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
+from delivery_schedules.models import DeliverySchedule
 from meals.models import MealCategory
 from orders.models import (
     MealOffSettings,
@@ -299,6 +300,16 @@ class TestMealOrderTests(APITestCase):
         self.assertIn('Test Meal Plan', names)
         self.assertNotIn('Inactive Plan', names)
 
+    def test_delivery_windows_follow_the_admin_schedule(self):
+        DeliverySchedule.objects.filter(name='Lunch').update(
+            start_time=time(11, 0), end_time=time(14, 0)
+        )
+        # An inactive entry is not shown to customers, so the default applies.
+        DeliverySchedule.objects.filter(name='Dinner').update(is_active=False)
+        windows = eligibility_for_customer(self.other)['delivery_windows']
+        self.assertEqual(windows['lunch'], {'start': '11:00', 'end': '14:00'})
+        self.assertEqual(windows['dinner'], {'start': '19:30', 'end': '22:30'})
+
     def test_quote_pricing_and_past_date_and_no_persist(self):
         resp = self.client.post(
             '/api/v1/test-meals/quote/',
@@ -313,8 +324,8 @@ class TestMealOrderTests(APITestCase):
         self.assertEqual(resp.data['meal_price'], '59.84')
         self.assertEqual(resp.data['box_charge'], '10.00')
         self.assertEqual(resp.data['total_price'], '69.84')
-        self.assertEqual(resp.data['delivery_window_start'], '11:00')
-        self.assertEqual(resp.data['delivery_window_end'], '14:00')
+        self.assertEqual(resp.data['delivery_window_start'], '12:30')
+        self.assertEqual(resp.data['delivery_window_end'], '14:30')
         self.assertEqual(TestMealOrder.objects.count(), 0)
 
         past = self.client.post(
